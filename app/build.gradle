@@ -2,12 +2,45 @@ plugins {
     id 'com.android.application'
 }
 
+// Release signing. Credentials live in a gitignored keystore.properties at the
+// repo root (never commit it) or via Gradle -Pkey.store/-Pkey.store.password/-Pkey.alias/-Pkey.alias.password.
+// If neither is present, release builds fall back to the local debug signing config so the APK remains installable.
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+def hasCliKeystore = project.hasProperty('key.store') && project.hasProperty('key.store.password') &&
+        project.hasProperty('key.alias') && project.hasProperty('key.alias.password')
+
 android {
     namespace 'com.lvonasek.preyvr'
     compileSdk 32
 
+    // Pinned below NDK 27: NDK 27's clang rejects implicit function declarations in vendored SDL2 2.0.10.
+    // Defaults to NDK 25.1.8937393 (matching LibreHaptics standalone Quest ports) and can be overridden via -PndkVersion=...
+    ndkVersion project.hasProperty('ndkVersion') ? project.getProperty('ndkVersion') : '25.1.8937393'
+
+    signingConfigs {
+        release {
+            if (keystorePropertiesFile.exists()) {
+                storeFile file(keystoreProperties['storeFile'])
+                storePassword keystoreProperties['storePassword']
+                keyAlias keystoreProperties['keyAlias']
+                keyPassword keystoreProperties['keyPassword']
+            } else if (hasCliKeystore) {
+                storeFile file(project.getProperty('key.store'))
+                storePassword project.getProperty('key.store.password')
+                keyAlias project.getProperty('key.alias')
+                keyPassword project.getProperty('key.alias.password')
+            }
+        }
+    }
+
     defaultConfig {
         applicationId "com.lvonasek.preyvr"
+        versionCode 125
+        versionName "1.2.4.1"
         minSdk 26
         targetSdk 26
 
@@ -37,6 +70,7 @@ android {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig = (keystorePropertiesFile.exists() || hasCliKeystore) ? signingConfigs.release : signingConfigs.debug
         }
     }
     compileOptions {

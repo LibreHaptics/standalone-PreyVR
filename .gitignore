@@ -30,7 +30,15 @@ $RECYCLE.BIN/
 *.ap_
 *.class
 drbeef-release-key.keystore
+keystore.properties
+local.properties
+*.keystore
+*.jks
 *.json
+!librehaptics-mod.json
 *.bin
 *.ser
 app/src/main/assets/vr_support.pk4
+app/build/
+build/
+test_lh_preyvr
