@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 
 const idEventDef EV_GiveHealth( "giveHealth" );
 
@@ -237,6 +238,9 @@ void hhHealthBasin::Event_GiveHealth() {
 	}
 
 	int oldHealth = activator->health;
+	if ( activator->IsType( hhPlayer::Type ) ) {
+		LH_Prey_OnHealthBasin( static_cast<hhPlayer *>( activator.GetEntity() ), static_cast<int>( currentHealth ) );
+	}
 	if( activator->Give("health", va("%.2f", currentHealth)) ) {
 		amountApplied = activator->health - oldHealth;
 		currentHealth -= amountApplied;

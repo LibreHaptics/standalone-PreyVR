@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 
 /*
 	method:
@@ -366,6 +367,9 @@ void hhTractorBeam::Update() {
 
 	if (Exists()) {
 		if (IsActive()) {
+			if ( owner.IsValid() ) {
+				LH_Prey_OnShuttleTractor( owner.GetEntity() );
+			}
 			if (!IsAllowed() || !owner->ConsumePower(tractorCost)) {
 				// Ran out of power or no longer allowed
 				Deactivate();

@@ -5,6 +5,7 @@
 #pragma hdrstop
 
 #include "Game_local.h"
+#include "VrLibreHaptics.h"
 
 #include "Prey/game_portal.h" // HUMANHEAD
 
@@ -5784,6 +5785,10 @@ void idPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
 
 		int oldHealth = health;
 		health -= damage;
+
+		const char *dmgGroup = ( location != INVALID_JOINT ) ? GetDamageGroup( location ) : NULL;
+		bool isHeadshotLoc = ( dmgGroup && !idStr::Icmp( dmgGroup, "head" ) );
+		LH_Prey_OnPlayerDamage( this, inflictor, attacker, dir, damageDefName, &damageDef->dict, damage, isHeadshotLoc );
 
 		//HUMANHEAD rww - don't die in the shuttle, or while in dialog mode
 		if (bDialogDamageMode || (gameLocal.isMultiplayer && InVehicle())) {

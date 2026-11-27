@@ -4,6 +4,7 @@
 #include "prey_local.h"
 
 #include "Vr.h"
+#include "../VrLibreHaptics.h"
 
 const idEventDef EV_KillBeam( "killBeam", NULL, NULL );
 
@@ -726,6 +727,20 @@ void hhWeaponSoulStripper::Event_Leech() {
 			common->Vibrate(pVRClientInfo->right_handed ? 1 : 0, 50, 500, 10);
 		}
 		//Lubos END
+		if ( owner.IsValid() ) {
+			float leechProgress = 0.35f;
+			const char *estr = targetNode->spawnArgs.GetString( "def_energy" );
+			if ( estr && estr[0] ) {
+				const idDict *edef = gameLocal.FindEntityDefDict( estr );
+				if ( edef ) {
+					float ltime = edef->GetFloat( "leech_time", "500" );
+					if ( ltime > 1.0f ) {
+						leechProgress = static_cast<float>( gameLocal.time - targetTime ) / ltime;
+					}
+				}
+			}
+			LH_Prey_OnLeechDrain( owner.GetEntity(), leechProgress );
+		}
 		end = beam->GetTargetLocation();
 
 		// Verify that the target is within a cone in front of the weapon

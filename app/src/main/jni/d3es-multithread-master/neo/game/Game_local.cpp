@@ -5,6 +5,7 @@
 #pragma hdrstop
 
 #include "Game_local.h"
+#include "VrLibreHaptics.h"
 //HUMANHEAD: aob
 #include "Prey/prey_local.h"
 //k: #include "../framework/BuildVersion.h" // HUMANHEAD mdl
@@ -1450,6 +1451,7 @@ bool idGameLocal::InitFromSaveGame( const char *mapName, idRenderWorld *renderWo
 	LoadMap( mapName, 0 );
 
 	Restore( &savegame ); // HUMANHEAD Added to allow hhGameLocal to restore it's data -mdl
+	LH_Prey_ResetState();
 
 //	savegame.ReadInt( i );		// HUMANHEAD pdm: not used
 //	g_skill.SetInteger( i );	// HUMANHEAD pdm: not used

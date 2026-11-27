@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 
 CLASS_DECLARATION( hhProjectile, hhProjectileWrench )
 	EVENT( EV_Collision_Flesh,				hhProjectileWrench::Event_Collision_Impact )
@@ -23,6 +24,13 @@ END_CLASS
 void hhProjectileWrench::Event_Collision_Impact_AlertAI( const trace_t* collision, const idVec3& velocity ) {
 	gameLocal.AlertAI( owner.GetEntity() );
 
+	if ( owner.IsValid() && owner->IsType( hhPlayer::Type ) && collision ) {
+		idEntity *entHit = gameLocal.entities[ collision->c.entityNum ];
+		if ( !entHit || !entHit->IsType( idActor::Type ) ) {
+			LH_Prey_OnWrenchHit( static_cast<hhPlayer *>( owner.GetEntity() ), false );
+		}
+	}
+
 	CancelEvents( &EV_Explode );
 	RemoveProjectile( ProcessCollision(collision, velocity) );
 	state = COLLIDED;
@@ -30,12 +38,14 @@ void hhProjectileWrench::Event_Collision_Impact_AlertAI( const trace_t* collisio
 }
 
 void hhProjectileWrench::DamageEntityHit( const trace_t* collision, const idVec3& velocity, idEntity* entHit ) {
-	if (!gameLocal.isMultiplayer) {
-		hhPlayer* pOwner = (owner->IsType(hhPlayer::Type)) ? static_cast<hhPlayer*>(owner.GetEntity()) : NULL;
-
+	if ( owner.IsValid() && owner->IsType( hhPlayer::Type ) ) {
+		hhPlayer* pOwner = static_cast<hhPlayer*>( owner.GetEntity() );
 		if ( entHit && entHit->IsType( idActor::Type ) ) {
-			//pOwner->weapon->SetSkinByName( "skins/weapons/wrench_bloody" );
-			pOwner->weapon->SetShaderParm( 7, -MS2SEC(gameLocal.time) );
+			if ( !gameLocal.isMultiplayer && pOwner->weapon.IsValid() ) {
+				//pOwner->weapon->SetSkinByName( "skins/weapons/wrench_bloody" );
+				pOwner->weapon->SetShaderParm( 7, -MS2SEC(gameLocal.time) );
+			}
+			LH_Prey_OnWrenchHit( pOwner, true );
 		}
 	}
 	hhProjectile::DamageEntityHit( collision, velocity, entHit );

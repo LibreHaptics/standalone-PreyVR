@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 
 #define DEFAULT_SPORE_RESPAWN		15000
 
@@ -68,6 +69,9 @@ void hhHealthSpore::ApplyEffect( idActor* pActor ) {
 		const char *itemHealthKey = "health";
 		if (gameLocal.isMultiplayer) { //rww
 			itemHealthKey = "health_mp";
+		}
+		if ( pActor->IsType( hhPlayer::Type ) && pActor->IsDamaged() && pActor->health > 0 ) {
+			LH_Prey_OnHealthSpore( static_cast<hhPlayer *>( pActor ), spawnArgs.GetInt( itemHealthKey, "10" ) );
 		}
 		pActor->Give( "health", spawnArgs.GetString(itemHealthKey) );
 	}

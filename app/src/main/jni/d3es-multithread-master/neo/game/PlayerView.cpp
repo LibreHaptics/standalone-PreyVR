@@ -5,6 +5,7 @@
 #pragma hdrstop
 
 #include "Game_local.h"
+#include "VrLibreHaptics.h"
 #include "Vr.h"
 
 const int IMPULSE_DELAY = 150;
@@ -372,6 +373,7 @@ void idPlayerView::CalculateShake() {
 	// the player can hear, it can go over 1.0 too.
 	//
 	shakeVolume *= player->CalcFov(true) * (1.0f/90.0f);		// HUMANHEAD bjk: reduce shake in zoom
+	LH_Prey_OnScreenShake( player, shakeVolume, 150.0f );
 	shakeAng[0] = gameLocal.random.CRandomFloat() * shakeVolume;
 	shakeAng[1] = gameLocal.random.CRandomFloat() * shakeVolume;
 	shakeAng[2] = gameLocal.random.CRandomFloat() * shakeVolume;

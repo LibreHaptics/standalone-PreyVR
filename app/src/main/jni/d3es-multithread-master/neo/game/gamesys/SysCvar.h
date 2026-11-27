@@ -261,7 +261,19 @@ extern idCVar	g_testModelBlend;
 extern idCVar	g_exportMask;
 extern idCVar	g_flushSave;
 
+extern idCVar vr_weaponHand; //Lubos
 extern idCVar vr_weaponToggle; //Lubos
+
+/* LibreHaptics (ABI v1.1 + LHFX v1.1) CVars */
+extern idCVar lh_enable;
+extern idCVar lh_host;
+extern idCVar lh_port;
+extern idCVar lh_intensity;
+extern idCVar lh_heartbeat;
+extern idCVar lh_gravity_fx;
+extern idCVar lh_portal_fx;
+extern idCVar lh_footsteps;
+extern idCVar lh_debug;
 
 extern idCVar	aas_test;
 extern idCVar	aas_showAreas;

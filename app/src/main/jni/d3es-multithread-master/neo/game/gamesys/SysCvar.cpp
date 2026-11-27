@@ -423,3 +423,14 @@ idCVar g_useWeaponDepthHack( "g_useWeaponDepthHack", "0", CVAR_BOOL | CVAR_GAME 
 idCVar g_weaponShadows( "g_weaponShadows", "1", CVAR_BOOL | CVAR_GAME | CVAR_ARCHIVE, "Cast shadows from weapons" ); // Koz
 idCVar timescale( "timescale", "1", CVAR_SYSTEM | CVAR_FLOAT, "Number of game frames to run per render frame", 0.001f, 100.0f );
 //Lubos END
+
+// LibreHaptics (ABI v1.1 + LHFX v1.1) CVars
+idCVar lh_enable(     "lh_enable",     "1",         CVAR_GAME | CVAR_BOOL    | CVAR_ARCHIVE, "Enable LibreHaptics UDP telemetry (0=off, 1=on)" );
+idCVar lh_host(       "lh_host",       "127.0.0.1", CVAR_GAME                | CVAR_ARCHIVE, "LibreHaptics Player Lite UDP host IP" );
+idCVar lh_port(       "lh_port",       "19800",     CVAR_GAME | CVAR_INTEGER | CVAR_ARCHIVE, "LibreHaptics Player Lite UDP port", 1, 65535 );
+idCVar lh_intensity(  "lh_intensity",  "1.0",       CVAR_GAME | CVAR_FLOAT   | CVAR_ARCHIVE, "LibreHaptics master intensity multiplier (0.0 - 2.0)", 0.0f, 2.0f );
+idCVar lh_heartbeat(  "lh_heartbeat",  "1",         CVAR_GAME | CVAR_BOOL    | CVAR_ARCHIVE, "Enable low-health lub-dub heartbeat haptics (HP <= 30)" );
+idCVar lh_gravity_fx( "lh_gravity_fx", "1",         CVAR_GAME | CVAR_BOOL    | CVAR_ARCHIVE, "Enable Gravity Flip and Wall-Walk lock-on haptics" );
+idCVar lh_portal_fx(  "lh_portal_fx",  "1",         CVAR_GAME | CVAR_BOOL    | CVAR_ARCHIVE, "Enable Portal Traverse spatial haptics" );
+idCVar lh_footsteps(  "lh_footsteps",  "0",         CVAR_GAME | CVAR_BOOL    | CVAR_ARCHIVE, "Enable subtle footstep haptics on feet zone (default off)" );
+idCVar lh_debug(      "lh_debug",      "0",         CVAR_GAME | CVAR_BOOL    | CVAR_ARCHIVE, "Log LibreHaptics telemetry events to console" );

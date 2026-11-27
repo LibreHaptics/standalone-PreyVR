@@ -3,6 +3,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 #include "Vr.h"
 
 #define DAMAGE_INDICATOR_TIME		1100		// Update this in hud_damageindicator.guifragment too
@@ -2666,10 +2667,13 @@ void hhPlayer::CrashLand( const idVec3 &oldOrigin, const idVec3 &oldVelocity ) {
 		selfDamageName = spawnArgs.GetString( "def_damageFatalFall" );
 	}
 
+	bool dealtFallDamage = false;
 	if( *selfDamageName && damageScale > 0.0f && !noDamage ) {
 		pain_debounce_time = gameLocal.time + pain_delay + 1;  // ignore pain since we'll play our landing anim
 		Damage( NULL, NULL, fallDir, selfDamageName, damageScale, INVALID_JOINT );
+		dealtFallDamage = true;
 	}
+	LH_Prey_OnPlayerCrashLand( this, delta, dealtFallDamage );
 }
 
 /*
@@ -3442,6 +3446,7 @@ void hhPlayer::LighterOn() {
 		lighterHandle = gameRenderWorld->AddLightDef( &lighter );
 
 		StartSound("snd_lighter_on", SND_CHANNEL_ITEM);
+		LH_Prey_OnLighterToggle( this, true );
 	}
 }
 
@@ -3450,6 +3455,7 @@ void hhPlayer::LighterOff() {
 		gameRenderWorld->FreeLightDef( lighterHandle );
 		lighterHandle = -1;
 		StartSound("snd_lighter_off", SND_CHANNEL_ITEM);
+		LH_Prey_OnLighterToggle( this, false );
 	}
 }
 
@@ -3504,10 +3510,12 @@ void hhPlayer::PlayFootstepSound() {
 		// Special case wallwalk since contacts includes some non-wallwalk types
 		const char* soundKey = gameLocal.MatterTypeToMatterKey( "snd_footstep", SURFTYPE_WALLWALK );
 		StartSound( soundKey, SND_CHANNEL_BODY3, 0, false, NULL );
+		LH_Prey_OnPlayerFootstep( this, physicsObj.GetLinearVelocity().Length() );
 		return;
 	}
 
 	idPlayer::PlayFootstepSound();
+	LH_Prey_OnPlayerFootstep( this, physicsObj.GetLinearVelocity().Length() );
 }
 
 /*
@@ -3651,6 +3659,7 @@ void hhPlayer::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &di
 					if ( !UseAmmo( ammo_spiritpower, spiritDamage ) ) {
 						inventory.ammo[ ammo_spiritpower ] = 0; // Clear spiritpower amount when returning from excessive damage
 					}
+					LH_Prey_OnSpiritDamage( this, inflictor, attacker, dir, damageDefName, damageDef, spiritDamage );
 				}
 			}
 
@@ -4007,6 +4016,7 @@ void hhPlayer::Killed( idEntity *inflictor, idEntity *attacker, int damage, cons
 	// HUMANHEAD END
 
 	if ( !bReallyDead ) { // Only go into deathwalk mode if the player is in the transitional death state
+		LH_Prey_OnPlayerDeath( this, true );
 		idVec3 origin;
 		idMat3 axis;
 		idVec3 viewDir;
@@ -4015,6 +4025,7 @@ void hhPlayer::Killed( idEntity *inflictor, idEntity *attacker, int damage, cons
 		GetResurrectionPoint( origin, axis, viewDir, angles, eyeAxis, GetPhysics()->GetAbsBounds(), GetOrigin(), GetPhysics()->GetAxis(), GetAxis()[0], viewAngles );
 		DeathWalk( origin, axis, viewDir.ToMat3(), angles, eyeAxis );
 	} else {
+		LH_Prey_OnPlayerDeath( this, false );
 		if (gameLocal.isMultiplayer) { //HUMANHEAD rww
 			PostEventMS(&EV_RespawnCleanup, 32);
 			if (!gameLocal.isClient) {
@@ -4376,6 +4387,7 @@ void hhPlayer::StartSpiritWalk( const bool bThrust, bool force ) {
 		if( swTrig ) {
 			swTrig->PostEventMS( &EV_Activate, 0, this );
 		}
+		LH_Prey_OnSpiritWalkEnter( this );
 	}
 }
 
@@ -4419,6 +4431,7 @@ void hhPlayer::StopSpiritWalk(bool forceAllowance) {
 		if( swTrig ) {
 			swTrig->PostEventMS( &EV_Activate, 0, this );
 		}
+		LH_Prey_OnSpiritWalkExit( this );
 
 		// Update HUD
 		if (hud) {
@@ -5001,6 +5014,7 @@ void hhPlayer::Event_EnterDeathWorld() {
 	// Allow collisions again now that we're in the death world
 	bInDeathwalkTransition = false;
 	Show(); // The player is visible in deathmode
+	LH_Prey_OnDeathwalkEnter( this );
 
 	// Reset the player's health and spirit power
 	ammo_t ammo_spiritpower = idWeapon::GetAmmoNumForName( "ammo_spiritpower" );
@@ -5221,6 +5235,7 @@ void hhPlayer::Resurrect( void ) {
 	gameLocal.RadiusDamage( GetPhysics()->GetOrigin(), this, this, this, this, spawnArgs.GetString("def_resurrect_damage") );	
 
 	Show(); // Ensure that the player is visible when they resurrect
+	LH_Prey_OnDeathwalkRevive( this );
 
 	// trigger the 'DeathWalkExited' entity
 	idEntity *dwe = gameLocal.FindEntity("dw_DeathWalkExited");
@@ -5335,6 +5350,8 @@ void hhPlayer::Think( void ) {
 	UpdatePossession();
 
 	UpdatePlayerIcons();
+
+	LH_Prey_OnFrame( this );
 
 	//Lubos BEGIN
 	if ( weapon.IsValid() && weapon->IsType( hhWeaponZoomable::Type ) && !weapon->GetOwner()->IsType(hhArtificialPlayer::Type) ) {
@@ -6220,6 +6237,7 @@ void hhPlayer::PossessKilled( void ) {
 //=============================================================================
 
 void hhPlayer::Portalled( idEntity *portal ) {
+	LH_Prey_OnPortalTraverse( this );
 	if ( talon.IsValid() && talon->GetBindMaster() != this ) { // If Talon isn't bound to Tommy, portal him with the player
 		talon->Portalled( portal );
 	}

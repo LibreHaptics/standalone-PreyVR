@@ -10,6 +10,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 
 CLASS_DECLARATION( idEntity, hhForceField )
 	EVENT( EV_Activate,	   				hhForceField::Event_Activate )
@@ -169,6 +170,7 @@ hhForceField::ApplyImpulse
 ===========
 */
 void hhForceField::ApplyImpulse( idEntity *ent, int id, const idVec3 &point, const idVec3 &force ) {
+	LH_Prey_OnForcefieldBump( ent, point );
 
 	if (!ent->IsType(idActor::Type)) {
 		// Don't play sound for actor footsteps, landings.  They play their own localized sounds for
@@ -484,6 +486,7 @@ void hhShuttleForceField::Spawn() {
 }
 
 void hhShuttleForceField::ApplyImpulse( idEntity *ent, int id, const idVec3 &point, const idVec3 &force ) {
+	LH_Prey_OnForcefieldBump( ent, point );
 	trace_t trace;
 	idStr fxCollide = spawnArgs.GetString( "fx_collide" );
 

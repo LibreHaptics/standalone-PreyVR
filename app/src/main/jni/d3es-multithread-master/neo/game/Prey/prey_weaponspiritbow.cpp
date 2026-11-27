@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 
 /***********************************************************************
 
@@ -242,6 +243,7 @@ void hhWeaponSpiritBow::Event_StartSeeThroughWalls() {
 	owner->playerView.SetViewOverlayColor( idVec4(1.0f, 1.0f, 1.0f, 0.0f) );
 
 	BowVisionIsEnabled( true );
+	LH_Prey_OnSpiritBowDraw( this, 0.90f );
 }
 
 /*

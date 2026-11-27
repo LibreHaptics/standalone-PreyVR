@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 
 
 #define DEBUGGING_WRAITHS		0
@@ -467,14 +468,17 @@ void hhDeathWraith::HitEnemy( void ) {
 		if ( healthWraith ) {
 			int playerHealth = player->GetHealth();
 			int minHealth = player->spawnArgs.GetInt( "minResurrectHealth", "50" );
+			int dmgAmt = spawnArgs.GetInt( "playerHealthDamage", "10" );
 
-			playerHealth -= spawnArgs.GetInt( "playerHealthDamage", "10" );
+			playerHealth -= dmgAmt;
 			if ( playerHealth < minHealth ) {
 				playerHealth = minHealth;
 			}
-			player->SetHealth( playerHealth );				
+			player->SetHealth( playerHealth );
+			LH_Prey_OnDeathwalkWraithHit( player, dmgAmt );
 		} else {
 			player->DeathWalkDamagedByWraith( this, spawnArgs.GetString( "def_damagetype" ) );
+			LH_Prey_OnDeathwalkWraithHit( player, spawnArgs.GetInt( "playerHealthDamage", "10" ) );
 		}
 	}
 

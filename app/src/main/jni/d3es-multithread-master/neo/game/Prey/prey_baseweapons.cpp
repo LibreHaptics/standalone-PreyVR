@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 #include "Vr.h"
 
 #define WEAPON_DEBUG if(g_debugWeapon.GetBool()) gameLocal.Warning
@@ -1555,6 +1556,7 @@ hhWeapon::Event_WeaponReloading
 */
 void hhWeapon::Event_WeaponReloading( void ) {
 	status = WP_RELOAD;
+	LH_Prey_OnWeaponReload( this );
 }
 
 /*
@@ -1580,6 +1582,12 @@ void hhWeapon::Event_WeaponRising( void ) {
 	//WEAPON_ASIDEWEAPON = false;
 
 	owner->WeaponRisingCallback();
+
+	if ( IsType( hhWeaponSpiritBow::Type ) ) {
+		LH_Prey_OnSpiritBowDraw( this, 0.55f );
+	} else {
+		LH_Prey_OnWeaponSwitch( owner.GetEntity() );
+	}
 }
 
 
@@ -2313,6 +2321,8 @@ void hhWeapon::LaunchProjectiles( hhWeaponFireController* controller ) {
 	//HUMANEHAD: aob
 	controller->WeaponFeedback();
 	//HUMANHEAD END
+
+	LH_Prey_OnWeaponFire( this, controller, ( controller == altFireController ) );
 }
 
 /*

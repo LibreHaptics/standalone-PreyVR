@@ -10,6 +10,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 
 #define	MIN_ACTIVATION_TIME		SEC2MS( 1.0f )
 
@@ -368,6 +369,10 @@ void hhSpiritProxy::Damage( idEntity *inflictor, idEntity *attacker, const idVec
 
 	// Save the player, since it is NULLed on this proxy when removed from spiritwalk
 	hhPlayer *currentPlayer = player.GetEntity();
+
+	if ( !( attacker && attacker == currentPlayer ) ) {
+		LH_Prey_OnSpiritProxyDamage( currentPlayer, this, inflictor, attacker, dir, damageDefName, damageScale );
+	}
 
 	// Disable spiritwalk
 	// rww - let's defer this to the next frame so other projectiles and things that would impact this frame still hit

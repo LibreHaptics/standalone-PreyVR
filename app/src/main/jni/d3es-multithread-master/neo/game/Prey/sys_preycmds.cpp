@@ -5,6 +5,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 
 
 #if INGAME_PROFILER_ENABLED
@@ -1075,6 +1076,8 @@ void P_InitConsoleCommands( void ) {
 	cmdSystem->AddCommand("neverdormant",			Cmd_UnDormant_f,			CMD_FL_GAME|CMD_FL_CHEAT,	"mark entities of a class as neverdormant", idGameLocal::ArgCompletion_ClassName );
 	cmdSystem->AddCommand("spawnabunch",			Cmd_SpawnABunch_f,			CMD_FL_GAME|CMD_FL_CHEAT,	"spawn a specified number of entities" );
 	cmdSystem->AddCommand("getmapname",				Cmd_GetMapName_f,			CMD_FL_SYSTEM,				"print current map name to console" );
+	cmdSystem->AddCommand("lh_status",				Cmd_LH_Status_f,			CMD_FL_GAME,				"print LibreHaptics socket, VR, gravity and player status" );
+	cmdSystem->AddCommand("lh_test",				Cmd_LH_Test_f,				CMD_FL_GAME,				"trigger a named LibreHaptics test effect (e.g. lh_test rifle)" );
  
 #if INGAME_PROFILER_ENABLED
  	cmdSystem->AddCommand("Prof_out", 				Profiler_ZoomOut_f,			CMD_FL_GAME|CMD_FL_CHEAT,	"Profiler command" );

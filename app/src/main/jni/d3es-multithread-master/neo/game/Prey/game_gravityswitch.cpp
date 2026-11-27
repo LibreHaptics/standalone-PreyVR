@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 
 const idEventDef EV_CheckAgain( "<checkagain>", NULL );
 
@@ -99,6 +100,7 @@ void hhGravitySwitch::SetGravityVector(idEntity *activator) {
 		}
 		ActivateTargets(activator);
 		BecomeActive(TH_TICKER);
+		LH_Prey_OnGravitySwitch( activator, newGravity );
 	}
 }
 

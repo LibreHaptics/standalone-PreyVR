@@ -3,6 +3,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 
 void hhInventory::Clear() {
 	memset( &requirements, 0, sizeof( requirements ) );
@@ -303,6 +304,7 @@ bool hhInventory::Give( idPlayer *owner, const idDict &spawnArgs, const char *st
 		}
 		if (playerOwner) {
 			playerOwner->healthPulse = true;
+			LH_Prey_OnPlayerPickup( playerOwner, LH_PREY_PICKUP_HEALTH, playerOwner->health - oldHealth );
 		}
 	} else if ( !idStr::Icmpn( statname, "ammo_", 5 ) ) {
 		i = AmmoIndexForAmmoClass( statname );
@@ -320,6 +322,11 @@ bool hhInventory::Give( idPlayer *owner, const idDict &spawnArgs, const char *st
 		}
 		if (playerOwner && !idStr::Icmp(statname, "ammo_spiritpower")) {
 			playerOwner->spiritPulse = true;
+			if ( amount > 0 ) {
+				LH_Prey_OnPlayerPickup( playerOwner, LH_PREY_PICKUP_SPIRIT, amount );
+			}
+		} else if ( playerOwner && amount > 0 ) {
+			LH_Prey_OnPlayerPickup( playerOwner, LH_PREY_PICKUP_AMMO, amount );
 		}
 	} else if ( !idStr::Icmp( statname, "item" ) ) {
 		pos = value;
@@ -387,6 +394,9 @@ bool hhInventory::Give( idPlayer *owner, const idDict &spawnArgs, const char *st
 					// Pulse if not picking up the spirit bow
 					if (weaponName.Icmp("weaponobj_bow") != 0) {
 						weaponPulse = true;
+						if ( playerOwner ) {
+							LH_Prey_OnPlayerPickup( playerOwner, LH_PREY_PICKUP_WEAPON, i );
+						}
 					}
 					weapons |= ( 1 << i );
 					tookWeapon = true;

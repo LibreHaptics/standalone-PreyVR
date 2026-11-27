@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 
 /***********************************************************************
 
@@ -40,6 +41,7 @@ hhWeaponCrawlerGrenade::Event_SpawnBloodSpray
 =================
 */
 void hhWeaponCrawlerGrenade::Event_SpawnBloodSpray() {
+	LH_Prey_OnCrawlerPrime( this );
 	hhFxInfo fxInfo;
 	fxInfo.UseWeaponDepthHack( true );
 	if (WEAPON_ALTMODE) {

@@ -5,6 +5,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 
 
 const idEventDef EV_ResetSlopeCheck("<resetslopecheck>", "d");
@@ -107,6 +108,7 @@ void hhJumpZone::Event_Touch( idEntity *other, trace_t *trace ) {
 			static_cast<hhPhysics_Player*>(other->GetPhysics())->SetSlopeCheck(true);
 			// Post an event to turn it back off?
 			other->PostEventMS(&EV_ResetSlopeCheck, 200, other->entityNumber);
+			LH_Prey_OnJumpPad( static_cast<hhPlayer *>( other ) );
 		}
 		other->GetPhysics()->SetLinearVelocity( CalculateJumpVelocity() );
 	}

@@ -3,6 +3,7 @@
 
 #include "prey_local.h"
 #include "Vr.h"
+#include "../VrLibreHaptics.h"
 //#include "../prey/win32/fxdlg.h"
 
 extern idCVar com_forceGenericSIMD;
@@ -37,6 +38,7 @@ void hhGameLocal::Init( void ) {
 	lastAIAlertRadius = 0;
 
 	P_InitConsoleCommands();
+	LH_Prey_Init();
 
 	//HUMANHEAD rww - check lglcd validity and reset values
 	logitechLCDEnabled = false; // sys->LGLCD_Valid() jmarshall
@@ -52,6 +54,7 @@ void hhGameLocal::Init( void ) {
 //
 //---------------------------------------------------
 void hhGameLocal::Shutdown( void ) {
+	LH_Prey_Shutdown();
 
 #if INGAME_DEBUGGER_ENABLED
 	debugger.Shutdown();		// HUMANHEAD pdm: Shut down the debugger before idDict gets shut down
@@ -96,6 +99,7 @@ void hhGameLocal::MapShutdown( void ) {
 //	GetDDA()->CreateDefaultSectionNode();	//Setup our default section-node
 
 	idGameLocal::MapShutdown();
+	LH_Prey_ResetState();
 
 	sunCorona			= NULL;
 
@@ -124,6 +128,7 @@ void hhGameLocal::InitFromNewMap( const char *mapName, idRenderWorld *renderWorl
 	hands.Clear();
 
 	idGameLocal::InitFromNewMap(mapName, renderWorld, soundWorld, isServer, isClient, randseed);
+	LH_Prey_ResetState();
 
 	// CJR: Determine if this map is a LOTA map by looking for a special entity on the map
 	bIsLOTA = false;
@@ -383,6 +388,8 @@ void hhGameLocal::RadiusDamage( const idVec3 &origin, idEntity *inflictor, idEnt
 	}
 
 	// apply damage to the entities
+	bool localPlayerDamaged = false;
+	idPlayer *localPlayer = GetLocalPlayer();
 	if( damage > 0 )	{ // HUMANHEAD JRM - only do damage if WE HAVE damage
 		for ( e = 0; e < numListedEntities; e++ ) {
 			ent = entityList[ e ];
@@ -456,9 +463,14 @@ void hhGameLocal::RadiusDamage( const idVec3 &origin, idEntity *inflictor, idEnt
 				}
 
 				ent->Damage( inflictor, attacker, dir, damageDefName, damageScale, INVALID_JOINT );
+				if ( localPlayer && ent == localPlayer ) {
+					localPlayerDamaged = true;
+				}
 			} 
 		}
 	} // HUMANHEAD END
+
+	LH_Prey_OnRadiusExplosion( origin, static_cast<float>( radius ), static_cast<float>( damage ) * dmgPower, localPlayerDamaged );
 
 	// push physics objects
 	if ( push ) {

@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../VrLibreHaptics.h"
 #include "Vr.h"
 
 
@@ -1011,6 +1012,7 @@ idVec3 hhVehicle::GetPortalPoint() {
 }
 
 void hhVehicle::Portalled(idEntity *portal) {
+	LH_Prey_OnVehiclePortalTraverse( this );
 	idActor *pilot = GetPilot();
 	if (pilot) {
 		// Update the view angles of the player so next time we get input, it won't reset our angles
@@ -1459,6 +1461,21 @@ void hhVehicle::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &d
 			playerPilot->viewAxis.ProjectVector( damage_from, localDamageVector );
 			playerPilot->playerView.DamageImpulse( localDamageVector, damageDef );
 
+			{
+				float rawDmg = static_cast<float>( damageDef->GetInt( "damage", "20" ) ) * damageScale;
+				float impNorm = rawDmg / 45.0f;
+				bool hasSrcPos = false;
+				idVec3 srcPos = vec3_zero;
+				if ( inflictor && inflictor != gameLocal.world && inflictor != this ) {
+					srcPos = inflictor->GetOrigin();
+					hasSrcPos = true;
+				} else if ( attacker && attacker != gameLocal.world && attacker != this ) {
+					srcPos = attacker->GetOrigin();
+					hasSrcPos = true;
+				}
+				LH_Prey_OnShuttleImpact( this, impNorm, srcPos, damage_from, hasSrcPos );
+			}
+
 			// Track last attacker for use in displaying HUD hit indicator
 			if (!gameLocal.isClient) {
 				playerPilot->ReportAttack(attacker);
@@ -1519,6 +1536,8 @@ bool hhVehicle::Collide( const trace_t &collision, const idVec3 &velocity ) {
 	float len = velocity * -collision.c.normal;
 
 	if ( len > minCollisionVelocity && collision.c.material && !(collision.c.material->GetSurfaceFlags() & SURF_NOIMPACT) ) {
+		float colNorm = ( len - minCollisionVelocity ) / ( maxCollisionVelocity - minCollisionVelocity );
+		LH_Prey_OnShuttleImpact( this, colNorm, collision.c.point, collision.c.normal, true );
 		if (StartSound( "snd_bounce", SND_CHANNEL_BODY3 )) {
 			// Change volume only after we know the sound played
 			float volume = hhUtils::CalculateSoundVolume( len, minCollisionVelocity, maxCollisionVelocity );
@@ -1860,6 +1879,7 @@ void hhVehicle::Event_FireCannon() {
 		if (GetPilot() && GetPilot()->IsType(hhPlayer::Type)) {
 			// Only players get weapon fire feedback, so monster shuttles aren't pushed back into docks
 			fireController->WeaponFeedback();
+			LH_Prey_OnVehicleFire( this, IsType( hhDockedGun::Type ) );
 		}
 	}
 }
