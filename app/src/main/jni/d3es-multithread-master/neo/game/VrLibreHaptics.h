@@ -283,6 +283,13 @@ bool LH_Prey_TriggerTestEffect(
     bool is_stabilised
 );
 
+bool LH_Prey_StopAllSustained(void);
+uint32_t LH_Prey_GetActiveSustainedMask(void);
+
+#ifdef LH_STANDALONE_TEST
+void LH_Prey_SetTestNowMs(uint64_t now_ms);
+#endif
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

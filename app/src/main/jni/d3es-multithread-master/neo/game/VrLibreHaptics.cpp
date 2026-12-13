@@ -102,7 +102,21 @@ static bool lh_normalize3(LH_Prey_Vec3 in, LH_Prey_Vec3 *out) {
     return true;
 }
 
+static uint64_t lh_prey_now_ms(void);
+
+#ifdef LH_STANDALONE_TEST
+static uint64_t g_lh_test_now_ms = 0ULL;
+extern "C" void LH_Prey_SetTestNowMs(uint64_t now_ms) {
+    g_lh_test_now_ms = now_ms;
+}
+#endif
+
 static uint64_t lh_prey_now_ms(void) {
+#ifdef LH_STANDALONE_TEST
+    if (g_lh_test_now_ms != 0ULL) {
+        return g_lh_test_now_ms;
+    }
+#endif
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
         return static_cast<uint64_t>(ts.tv_sec) * 1000ULL +
@@ -167,7 +181,16 @@ typedef struct {
     uint64_t last_spirit_low_ms;
     uint64_t last_heal_source_ms;
     uint64_t last_spirit_body_hit_ms;
-    uint64_t last_pickup_ms;
+    uint64_t last_pickup_health_ms;
+    uint64_t last_pickup_spirit_ms;
+    uint64_t last_pickup_weapon_ms;
+    uint64_t last_pickup_ammo_ms;
+
+    /* Anti-Tetanus EMS pacing & Wave 6 sustained loops */
+    uint64_t last_leech_lightning_ems_ms;
+    uint64_t last_leech_sunbeam_ems_ms;
+    uint32_t active_sustained_mask;
+    uint64_t sustained_last_tick_ms[2];
 
     /* Heartbeat lub-dub state machine */
     uint64_t next_heartbeat_lub_ms;
@@ -188,9 +211,18 @@ typedef struct {
     LH_Prey_Vec3 prev_gravity_normal;
 } LH_Prey_State;
 
+enum {
+    LH_PREY_SUST_LEECH_LIGHTNING = 1u << 0,
+    LH_PREY_SUST_LEECH_SUNBEAM   = 1u << 1
+};
+
+static const uint64_t LH_PREY_EMS_PULSE_MIN_INTERVAL_MS = 285ULL;
+
 static LH_Prey_State g_lh = {
     false, false,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0,
+    0, 0, 0u, { 0, 0 },
     0, 0, 0.0f, false,
     100, 100, 100,
     false, false, false, false, false, false,
@@ -258,12 +290,55 @@ static bool lh_emit_batch(const LH_EventPacket *pkts, size_t count) {
     return lh_udp_send_batch(pkts, count);
 }
 
+static const char *const k_prey_sustained_tags[2] = {
+    "LeechLightning",
+    "LeechSunbeam"
+};
+
+static void lh_mark_sustained_active(uint32_t bit, uint64_t now_ms) {
+    g_lh.active_sustained_mask |= bit;
+    for (int i = 0; i < 2; ++i) {
+        if ((bit & (1u << i)) != 0u) {
+            g_lh.sustained_last_tick_ms[i] = now_ms;
+        }
+    }
+}
+
+static bool lh_stop_sustained_mask(uint32_t stop_mask) {
+    uint32_t to_stop = g_lh.active_sustained_mask & stop_mask;
+    if (to_stop == 0u) {
+        return false;
+    }
+    LH_EventPacket stops[2];
+    size_t count = 0;
+    for (int i = 0; i < 2; ++i) {
+        uint32_t bit = (1u << i);
+        if ((to_stop & bit) != 0u) {
+            stops[count++] = lh_make_stop_by_hash(lh_fnv1a_hash(k_prey_sustained_tags[i]), true);
+            g_lh.sustained_last_tick_ms[i] = 0ULL;
+        }
+    }
+    g_lh.active_sustained_mask &= ~to_stop;
+    return (count > 0) ? lh_udp_send_batch(stops, count) : false;
+}
+
+extern "C" bool LH_Prey_StopAllSustained(void) {
+    return lh_stop_sustained_mask(0x03u);
+}
+
+extern "C" uint32_t LH_Prey_GetActiveSustainedMask(void) {
+    return g_lh.active_sustained_mask;
+}
+
 /* ============================================================================
  * Lifecycle
  * ============================================================================ */
 
 extern "C" void LH_Prey_ResetState(void) {
     bool was_init = g_lh.initialized;
+    if (was_init && g_lh.active_sustained_mask != 0u) {
+        (void)LH_Prey_StopAllSustained();
+    }
     memset(&g_lh, 0, sizeof(g_lh));
     g_lh.initialized = was_init;
     g_lh.last_health = 100;
@@ -284,6 +359,9 @@ extern "C" void LH_Prey_Init(void) {
     lh_udp_init(host, static_cast<uint16_t>(port));
     lh_udp_set_enabled(lh_enable.GetBool());
     lh_udp_set_intensity(lh_intensity.GetFloat());
+    if (lh_enable.GetBool()) {
+        (void)lh_udp_send_set_active_game("standalone-PreyVR");
+    }
     LH_PREY_LOG("LibreHaptics ABI v1.1 initialized (%s:%d, enabled=%d, intensity=%.2f)",
                 host, port, lh_enable.GetBool() ? 1 : 0, lh_intensity.GetFloat());
 #else
@@ -292,11 +370,13 @@ extern "C" void LH_Prey_Init(void) {
     if (!st.socket_ready) {
         lh_udp_init(LH_UDP_DEFAULT_HOST, LH_UDP_DEFAULT_PORT);
     }
+    (void)lh_udp_send_set_active_game("standalone-PreyVR");
 #endif
     g_lh.initialized = true;
 }
 
 extern "C" void LH_Prey_Shutdown(void) {
+    (void)LH_Prey_StopAllSustained();
     LH_Prey_ResetState();
     lh_udp_shutdown();
     g_lh.initialized = false;
@@ -542,6 +622,57 @@ static LH_Prey_Vec3 lh_resolve_world_delta(
     return delta;
 }
 
+static void lh_compute_torso_basis(
+    LH_Prey_Vec3 view_forward,
+    LH_Prey_Vec3 view_left,
+    LH_Prey_Vec3 gravity_normal,
+    LH_Prey_Vec3 *out_fwd,
+    LH_Prey_Vec3 *out_right,
+    LH_Prey_Vec3 *out_up
+) {
+    LH_Prey_Vec3 g_norm;
+    LH_Prey_Vec3 torso_up = { 0.0f, 0.0f, 1.0f };
+    if (lh_normalize3(gravity_normal, &g_norm)) {
+        torso_up = lh_scale3(g_norm, -1.0f);
+    }
+
+    LH_Prey_Vec3 torso_fwd = { 1.0f, 0.0f, 0.0f };
+    LH_Prey_Vec3 torso_right = { 0.0f, -1.0f, 0.0f };
+    bool basis_ok = false;
+
+    if (lh_vec3_finite(view_forward)) {
+        LH_Prey_Vec3 proj = lh_sub3(view_forward, lh_scale3(torso_up, lh_dot3(view_forward, torso_up)));
+        if (lh_normalize3(proj, &torso_fwd)) {
+            LH_Prey_Vec3 raw_right = lh_cross3(torso_fwd, torso_up);
+            if (lh_normalize3(raw_right, &torso_right)) {
+                basis_ok = true;
+            }
+        }
+    }
+    if (!basis_ok && lh_vec3_finite(view_left)) {
+        LH_Prey_Vec3 proj_l = lh_sub3(view_left, lh_scale3(torso_up, lh_dot3(view_left, torso_up)));
+        LH_Prey_Vec3 torso_left;
+        if (lh_normalize3(proj_l, &torso_left)) {
+            torso_right = lh_scale3(torso_left, -1.0f);
+            LH_Prey_Vec3 raw_fwd = lh_cross3(torso_up, torso_right);
+            if (lh_normalize3(raw_fwd, &torso_fwd)) {
+                basis_ok = true;
+            }
+        }
+    }
+    if (!basis_ok) {
+        LH_Prey_Vec3 ref = (fabsf(torso_up.x) < 0.9f)
+            ? LH_Prey_Vec3{ 1.0f, 0.0f, 0.0f }
+            : LH_Prey_Vec3{ 0.0f, 1.0f, 0.0f };
+        LH_Prey_Vec3 proj = lh_sub3(ref, lh_scale3(torso_up, lh_dot3(ref, torso_up)));
+        lh_normalize3(proj, &torso_fwd);
+        lh_normalize3(lh_cross3(torso_fwd, torso_up), &torso_right);
+    }
+    *out_fwd = torso_fwd;
+    *out_right = torso_right;
+    *out_up = torso_up;
+}
+
 extern "C" bool LH_Prey_ProcessDamage(
     int damage_amount,
     LH_Prey_DamageKind kind,
@@ -556,19 +687,20 @@ extern "C" bool LH_Prey_ProcessDamage(
 ) {
     if (damage_amount <= 0) return false;
 
-    float severity = lh_clampf(0.36f + static_cast<float>(damage_amount) / 42.0f, 0.36f, 1.35f);
+    float severity = lh_clampf(0.35f + static_cast<float>(damage_amount) / 42.0f, 0.35f, 1.32f);
 
     /* Fall damage: bilateral feet impact (Y = -1.25) + waist shockwave. */
     if (kind == LH_PREY_DMG_FALL) {
         LH_EventPacket batch[2];
         lh_fill_packet(&batch[0], LH_BUS_CRITICAL_IMPACT, LH_ZONE_FEET,
                        0.0f, -1.25f, 0.20f, 0.70f,
-                       lh_clampf(0.50f + severity * 0.48f, 0.50f, 1.25f),
+                       lh_clampf(0.46f + severity * 0.45f, 0.46f, 1.25f),
                        0.85f, 76.0f, -44.0f, 190.0f, LH_WAVE_IMPULSE,
-                       LH_FLAG_SUPPRESS_EMS, "DamageFall");
+                       static_cast<uint16_t>(LH_FLAG_SUPPRESS_EMS) |
+                       (damage_amount >= 40 ? static_cast<uint16_t>(LH_FLAG_BYPASS_LIMITER) : 0u), "DamageFall");
         lh_fill_packet(&batch[1], LH_BUS_CRITICAL_IMPACT, LH_ZONE_TORSO,
                        0.0f, -0.60f, 0.0f, 0.75f,
-                       lh_clampf(0.35f + severity * 0.40f, 0.35f, 1.00f),
+                       lh_clampf(0.35f + severity * 0.38f, 0.35f, 1.00f),
                        0.70f, 60.0f, -32.0f, 165.0f, LH_WAVE_SINE,
                        LH_FLAG_SUPPRESS_EMS, "DamageFall");
         return lh_emit_batch(batch, 2);
@@ -589,9 +721,18 @@ extern "C" bool LH_Prey_ProcessDamage(
     bool exact_h = has_exact_source_height;
     LH_Prey_Vec3 delta = lh_resolve_world_delta(source_pos, fallback_dir_to_player, player_chest_pos, &exact_h);
 
+    bool allow_headshot = (kind != LH_PREY_DMG_EXPLOSION &&
+                           kind != LH_PREY_DMG_FIRE &&
+                           kind != LH_PREY_DMG_ACID &&
+                           kind != LH_PREY_DMG_FREEZE);
     LH_Prey_TcsHitPoint hit = LH_Prey_ProjectWorldDelta(
-        delta, vfwd, vleft, gnorm, exact_h, is_headshot_location
+        delta, vfwd, vleft, gnorm, exact_h, allow_headshot && is_headshot_location
     );
+    if (!allow_headshot && (hit.is_headshot || hit.zone_hint == static_cast<uint8_t>(LH_ZONE_HEAD))) {
+        hit.is_headshot = false;
+        hit.zone_hint = static_cast<uint8_t>(LH_ZONE_TORSO);
+        hit.y = lh_clampf(hit.y, -0.85f, 0.80f);
+    }
 
     const char *tag   = "DamageBullet";
     float radius      = 0.38f;
@@ -600,7 +741,7 @@ extern "C" bool LH_Prey_ProcessDamage(
     float glide_hz    = -105.0f;
     float decay_ms    = 115.0f;
     uint8_t wave      = static_cast<uint8_t>(LH_WAVE_IMPULSE);
-    uint16_t flags    = LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PENETRATION | LH_FLAG_PREFER_EMS;
+    uint16_t flags    = static_cast<uint16_t>(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS);
 
     switch (kind) {
         case LH_PREY_DMG_RIFLE:
@@ -608,63 +749,63 @@ extern "C" bool LH_Prey_ProcessDamage(
             radius = 0.36f; sharpness = 0.96f;
             base_hz = 195.0f; glide_hz = -120.0f; decay_ms = 115.0f;
             wave = static_cast<uint8_t>(LH_WAVE_IMPULSE);
-            flags = LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PENETRATION | LH_FLAG_PREFER_EMS;
+            flags = static_cast<uint16_t>(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS);
             break;
         case LH_PREY_DMG_MELEE:
             tag = "DamageMelee";
             radius = 0.60f; sharpness = 0.78f;
             base_hz = 125.0f; glide_hz = -82.0f; decay_ms = 175.0f;
-            wave = static_cast<uint8_t>(LH_WAVE_TRIANGLE);
-            flags = LH_FLAG_PREFER_EMS;
+            wave = static_cast<uint8_t>(LH_WAVE_NOISE);
+            flags = static_cast<uint16_t>(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS);
             break;
         case LH_PREY_DMG_PLASMA:
             tag = "DamagePlasma";
             radius = 0.52f; sharpness = 0.84f;
             base_hz = 180.0f; glide_hz = -125.0f; decay_ms = 155.0f;
             wave = static_cast<uint8_t>(LH_WAVE_SQUARE);
-            flags = LH_FLAG_PREFER_EMS;
+            flags = static_cast<uint16_t>(LH_FLAG_SUPPRESS_EMS);
             break;
         case LH_PREY_DMG_ENERGY:
             tag = "DamageEnergy";
             radius = 0.48f; sharpness = 0.88f;
             base_hz = 210.0f; glide_hz = -125.0f; decay_ms = 140.0f;
             wave = static_cast<uint8_t>(LH_WAVE_SQUARE);
-            flags = LH_FLAG_PREFER_EMS;
+            flags = static_cast<uint16_t>(LH_FLAG_SUPPRESS_EMS);
             break;
         case LH_PREY_DMG_LIGHTNING:
             tag = "DamageLightning";
             radius = 0.56f; sharpness = 0.95f;
             base_hz = 245.0f; glide_hz = -110.0f; decay_ms = 150.0f;
             wave = static_cast<uint8_t>(LH_WAVE_SQUARE);
-            flags = LH_FLAG_PREFER_EMS;
+            flags = static_cast<uint16_t>(LH_FLAG_SUPPRESS_EMS);
             break;
         case LH_PREY_DMG_ACID:
             tag = "DamageAcid";
             radius = 0.68f; sharpness = 0.45f;
             base_hz = 148.0f; glide_hz = -52.0f; decay_ms = 215.0f;
             wave = static_cast<uint8_t>(LH_WAVE_NOISE);
-            flags = LH_FLAG_SUPPRESS_EMS;
+            flags = static_cast<uint16_t>(LH_FLAG_SUPPRESS_EMS);
             break;
         case LH_PREY_DMG_FIRE:
             tag = "DamageFire";
             radius = 0.72f; sharpness = 0.42f;
             base_hz = 120.0f; glide_hz = -55.0f; decay_ms = 225.0f;
             wave = static_cast<uint8_t>(LH_WAVE_NOISE);
-            flags = LH_FLAG_SUPPRESS_EMS;
+            flags = static_cast<uint16_t>(LH_FLAG_SUPPRESS_EMS);
             break;
         case LH_PREY_DMG_FREEZE:
             tag = "DamageFreeze";
             radius = 0.64f; sharpness = 0.55f;
             base_hz = 235.0f; glide_hz = -60.0f; decay_ms = 215.0f;
             wave = static_cast<uint8_t>(LH_WAVE_TRIANGLE);
-            flags = LH_FLAG_SUPPRESS_EMS;
+            flags = static_cast<uint16_t>(LH_FLAG_SUPPRESS_EMS);
             break;
         case LH_PREY_DMG_EXPLOSION:
             tag = "DamageExplosion";
-            radius = 1.05f; sharpness = 0.82f;
-            base_hz = 85.0f; glide_hz = -58.0f; decay_ms = 265.0f;
+            radius = 1.05f; sharpness = 0.68f;
+            base_hz = 75.0f; glide_hz = -48.0f; decay_ms = 285.0f;
             wave = static_cast<uint8_t>(LH_WAVE_NOISE);
-            flags = LH_FLAG_SUPPRESS_EMS;
+            flags = static_cast<uint16_t>(LH_FLAG_BYPASS_LIMITER | LH_FLAG_SUPPRESS_EMS);
             break;
         case LH_PREY_DMG_BULLET:
         default:
@@ -672,17 +813,69 @@ extern "C" bool LH_Prey_ProcessDamage(
             radius = 0.38f; sharpness = 0.92f;
             base_hz = 175.0f; glide_hz = -105.0f; decay_ms = 112.0f;
             wave = static_cast<uint8_t>(LH_WAVE_IMPULSE);
-            flags = LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PENETRATION | LH_FLAG_PREFER_EMS;
+            flags = static_cast<uint16_t>(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS);
             break;
     }
 
-    if (hit.is_headshot) {
-        flags |= LH_FLAG_HEADSHOT;
-        radius = 0.46f;
-        severity = lh_clampf(severity + 0.18f, 0.58f, 1.45f);
+    if (damage_amount >= 45) {
+        flags |= static_cast<uint16_t>(LH_FLAG_BYPASS_LIMITER);
     }
 
-    /* Strictly 1 packet for directional impacts on pure unit cylinder (no side duplication). */
+    if (hit.is_headshot) {
+        flags |= static_cast<uint16_t>(LH_FLAG_HEADSHOT | LH_FLAG_BYPASS_LIMITER);
+        radius = 0.46f;
+        severity = lh_clampf(severity + 0.16f, 0.55f, 1.38f);
+    }
+
+    /* Heavy piercing Rifle / Sniper hit on torso uses ABI v1.1 C.2 Trajectory */
+    bool emit_c2 = (
+        kind == LH_PREY_DMG_RIFLE &&
+        !hit.is_headshot &&
+        hit.zone_hint == static_cast<uint8_t>(LH_ZONE_TORSO) &&
+        damage_amount >= 45 &&
+        lh_dot3(delta, delta) > 1e-4f
+    );
+
+    if (emit_c2) {
+        LH_Prey_Vec3 tfwd, tright, tup;
+        lh_compute_torso_basis(vfwd, vleft, gnorm, &tfwd, &tright, &tup);
+        LH_Prey_Vec3 travel = lh_scale3(delta, -1.0f);
+        float exit_x = lh_dot3(travel, tright);
+        float exit_y = lh_dot3(travel, tup);
+        float exit_z = lh_dot3(travel, tfwd);
+        float depth  = lh_clampf(0.50f + static_cast<float>(damage_amount - 45) / 70.0f, 0.55f, 0.98f);
+        float exit_e = lh_clampf(severity * 0.85f, 0.50f, 1.32f);
+
+        LH_EventPacket c2 = lh_make_penetration_packet(
+            hit.x, hit.y, hit.z,
+            exit_x, exit_y, exit_z,
+            depth, exit_e, 0.16f,
+            LH_BUS_CRITICAL_IMPACT, LH_ZONE_TORSO,
+            static_cast<uint16_t>(flags & ~static_cast<uint16_t>(LH_FLAG_HEADSHOT))
+        );
+        return lh_emit_one(&c2);
+    }
+
+    if (hit.is_headshot) {
+        LH_EventPacket batch[2];
+        lh_fill_packet(&batch[0], LH_BUS_CRITICAL_IMPACT, hit.zone_hint,
+                       hit.x, hit.y, hit.z, radius,
+                       severity, sharpness, base_hz, glide_hz, decay_ms,
+                       wave, flags, tag);
+        lh_fill_packet(&batch[1], LH_BUS_CRITICAL_IMPACT, LH_ZONE_TORSO,
+                       lh_clampf(hit.x * 0.65f, -0.55f, 0.55f),
+                       0.60f,
+                       (hit.z >= 0.0f) ? 0.92f : -0.92f,
+                       0.48f,
+                       lh_clampf(severity * 0.58f, 0.35f, 0.85f),
+                       0.78f, 115.0f, -45.0f, 105.0f,
+                       LH_WAVE_TRIANGLE,
+                       static_cast<uint16_t>(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS),
+                       tag);
+        return lh_emit_batch(batch, 2);
+    }
+
+    /* Strictly 1 packet for non-headshot directional torso impacts on pure unit cylinder. */
     LH_EventPacket pkt;
     lh_fill_packet(&pkt, LH_BUS_CRITICAL_IMPACT, hit.zone_hint,
                    hit.x, hit.y, hit.z, radius,
@@ -701,7 +894,7 @@ extern "C" bool LH_Prey_ProcessBodyInSpiritDamage(
     const float gravity_normal[3],
     bool has_exact_source_height
 ) {
-    float sev = lh_clampf(0.62f + static_cast<float>(damage_amount) / 40.0f, 0.62f, 1.35f);
+    float sev = lh_clampf(0.62f + static_cast<float>(damage_amount) / 40.0f, 0.62f, 1.32f);
     LH_Prey_Vec3 vfwd  = body_forward   ? LH_Prey_Vec3{ body_forward[0],   body_forward[1],   body_forward[2]   } : LH_Prey_Vec3{ 1.0f, 0.0f, 0.0f };
     LH_Prey_Vec3 vleft = body_left      ? LH_Prey_Vec3{ body_left[0],      body_left[1],      body_left[2]      } : LH_Prey_Vec3{ 0.0f, 1.0f, 0.0f };
     LH_Prey_Vec3 gnorm = gravity_normal ? LH_Prey_Vec3{ gravity_normal[0], gravity_normal[1], gravity_normal[2] } : LH_Prey_Vec3{ 0.0f, 0.0f, -1.0f };
@@ -710,35 +903,27 @@ extern "C" bool LH_Prey_ProcessBodyInSpiritDamage(
     LH_Prey_Vec3 delta = lh_resolve_world_delta(source_pos, fallback_dir_to_player, body_chest_pos, &exact_h);
     LH_Prey_TcsHitPoint hit = LH_Prey_ProjectWorldDelta(delta, vfwd, vleft, gnorm, exact_h, false);
 
-    /* Distinct dual-sided urgent warning: physical body struck while Spirit Walking. */
-    LH_EventPacket batch[2];
-    lh_fill_packet(&batch[0], LH_BUS_CRITICAL_IMPACT, LH_ZONE_TORSO,
-                   hit.x, hit.y, hit.z, 0.65f,
-                   sev, 0.92f, 215.0f, -125.0f, 185.0f, LH_WAVE_SQUARE,
-                   LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS,
-                   "DamageBodyInSpirit");
-    lh_fill_packet(&batch[1], LH_BUS_CRITICAL_IMPACT, LH_ZONE_TORSO,
-                   0.0f, 0.45f, -0.95f, 0.72f,
-                   sev * 0.78f, 0.80f, 168.0f, -95.0f, 210.0f, LH_WAVE_TRIANGLE,
-                   LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS,
+    /* Distinct torso urgent warning (SUPPRESS_EMS on torso): physical body struck while Spirit Walking. */
+    LH_EventPacket pkt;
+    lh_fill_packet(&pkt, LH_BUS_CRITICAL_IMPACT, LH_ZONE_TORSO,
+                   hit.x, hit.y, hit.z, 0.95f,
+                   sev, 0.88f, 195.0f, -110.0f, 200.0f, LH_WAVE_SQUARE,
+                   static_cast<uint16_t>(LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS),
                    "DamageBodyInSpirit");
     g_lh.last_spirit_body_hit_ms = lh_prey_now_ms();
-    return lh_emit_batch(batch, 2);
+    return lh_emit_one(&pkt);
 }
 
 extern "C" bool LH_Prey_ProcessPlayerDeath(void) {
-    LH_EventPacket batch[2];
-    lh_fill_packet(&batch[0], LH_BUS_CRITICAL_IMPACT, LH_ZONE_TORSO,
-                   0.0f, 0.25f, 0.90f, 1.25f,
-                   1.15f, 0.65f, 72.0f, -50.0f, 520.0f, LH_WAVE_SINE,
+    LH_EventPacket pkt;
+    lh_fill_packet(&pkt, LH_BUS_CRITICAL_IMPACT, LH_ZONE_TORSO,
+                   0.0f, 0.25f, 0.0f, 1.35f,
+                   1.25f, 0.60f, 68.0f, -46.0f, 520.0f, LH_WAVE_NOISE,
                    LH_FLAG_BYPASS_LIMITER | LH_FLAG_SUPPRESS_EMS,
                    "PlayerDeath");
-    lh_fill_packet(&batch[1], LH_BUS_CRITICAL_IMPACT, LH_ZONE_TORSO,
-                   0.0f, 0.20f, -0.90f, 1.25f,
-                   0.98f, 0.55f, 64.0f, -44.0f, 520.0f, LH_WAVE_SINE,
-                   LH_FLAG_BYPASS_LIMITER | LH_FLAG_SUPPRESS_EMS,
-                   "PlayerDeath");
-    return lh_emit_batch(batch, 2);
+    bool ok = lh_emit_one(&pkt);
+    (void)LH_Prey_StopAllSustained();
+    return ok;
 }
 
 /* ============================================================================
@@ -771,15 +956,15 @@ extern "C" bool LH_Prey_ProcessWeaponFire(
     float off_x = lh_arm_x(!is_left_hand);
     float sh_x  = lh_shoulder_x(is_left_hand);
 
-    LH_EventPacket batch[3];
+    LH_EventPacket batch[5];
     size_t count = 0;
 
     switch (weapon) {
         case LH_PREY_WEAP_WRENCH:
             lh_fill_packet(&batch[0], LH_BUS_WEAPON_RECOIL, dom_zone,
                            dom_x, 0.35f, 0.25f, 0.30f,
-                           0.40f * scale, 0.58f, 95.0f, -40.0f, 70.0f, LH_WAVE_TRIANGLE,
-                           LH_FLAG_PREFER_EMS, "WrenchSwing");
+                           0.38f * scale, 0.55f, 95.0f, -40.0f, 70.0f, LH_WAVE_TRIANGLE,
+                           LH_FLAG_SUPPRESS_EMS, "WrenchSwing");
             count = 1;
             break;
 
@@ -789,9 +974,9 @@ extern "C" bool LH_Prey_ProcessWeaponFire(
                            0.68f * scale, 0.90f, 165.0f, -97.0f, 68.0f, LH_WAVE_IMPULSE,
                            LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "Rifle");
             lh_fill_packet(&batch[1], LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO,
-                           sh_x, 0.55f, 0.90f, 0.40f,
-                           (is_stabilised ? 0.52f : 0.30f) * scale, 0.78f, 115.0f, -67.0f, 76.0f, LH_WAVE_IMPULSE,
-                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "Rifle");
+                           sh_x, 0.55f, 0.90f, 0.48f,
+                           (is_stabilised ? 0.52f : 0.30f) * scale, 0.78f, 115.0f, -67.0f, 88.0f, LH_WAVE_IMPULSE,
+                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "Rifle");
             count = 2;
             if (is_stabilised) {
                 lh_fill_packet(&batch[2], LH_BUS_WEAPON_RECOIL, off_zone,
@@ -808,9 +993,9 @@ extern "C" bool LH_Prey_ProcessWeaponFire(
                            1.08f * scale, 0.98f, 192.0f, -148.0f, 125.0f, LH_WAVE_IMPULSE,
                            LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "RifleSniper");
             lh_fill_packet(&batch[1], LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO,
-                           sh_x, 0.55f, 0.90f, 0.56f,
+                           sh_x, 0.55f, 0.90f, 0.95f,
                            (is_stabilised ? 1.02f : 0.78f) * scale, 0.92f, 130.0f, -96.0f, 155.0f, LH_WAVE_IMPULSE,
-                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "RifleSniper");
+                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "RifleSniper");
             count = 2;
             if (is_stabilised) {
                 lh_fill_packet(&batch[2], LH_BUS_WEAPON_RECOIL, off_zone,
@@ -835,9 +1020,9 @@ extern "C" bool LH_Prey_ProcessWeaponFire(
                            0.82f * scale, 0.92f, 145.0f, -92.0f, 64.0f, LH_WAVE_IMPULSE,
                            LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "AutoCannon");
             lh_fill_packet(&batch[1], LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO,
-                           sh_x, 0.55f, 0.90f, 0.48f,
-                           (is_stabilised ? 0.68f : 0.50f) * scale, 0.84f, 98.0f, -60.0f, 74.0f, LH_WAVE_IMPULSE,
-                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "AutoCannon");
+                           sh_x, 0.55f, 0.90f, 0.62f,
+                           (is_stabilised ? 0.68f : 0.50f) * scale, 0.84f, 98.0f, -60.0f, 88.0f, LH_WAVE_IMPULSE,
+                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "AutoCannon");
             count = 2;
             if (is_stabilised) {
                 lh_fill_packet(&batch[2], LH_BUS_WEAPON_RECOIL, off_zone,
@@ -907,9 +1092,9 @@ extern "C" bool LH_Prey_ProcessWeaponFire(
                            0.78f * scale, 0.88f, 178.0f, -116.0f, 84.0f, LH_WAVE_SQUARE,
                            LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "LeechPlasma");
             lh_fill_packet(&batch[1], LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO,
-                           sh_x, 0.55f, 0.90f, 0.42f,
-                           (is_stabilised ? 0.54f : 0.36f) * scale, 0.78f, 128.0f, -76.0f, 88.0f, LH_WAVE_SQUARE,
-                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "LeechPlasma");
+                           sh_x, 0.55f, 0.90f, 0.48f,
+                           (is_stabilised ? 0.54f : 0.36f) * scale, 0.78f, 128.0f, -76.0f, 92.0f, LH_WAVE_SQUARE,
+                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "LeechPlasma");
             count = 2;
             break;
 
@@ -931,42 +1116,87 @@ extern "C" bool LH_Prey_ProcessWeaponFire(
             }
             break;
 
-        case LH_PREY_WEAP_LEECH_LIGHTNING:
+        case LH_PREY_WEAP_LEECH_LIGHTNING: {
             if (!lh_rate_allow(&g_lh.last_leech_beam_ms, now, 70ULL)) {
                 return false;
             }
-            lh_fill_packet(&batch[0], LH_BUS_WEAPON_RECOIL, dom_zone,
+            if ((g_lh.active_sustained_mask & LH_PREY_SUST_LEECH_SUNBEAM) != 0u) {
+                (void)lh_stop_sustained_mask(LH_PREY_SUST_LEECH_SUNBEAM);
+            }
+            bool emit_ems = (g_lh.last_leech_lightning_ems_ms == 0ULL) ||
+                            (now - g_lh.last_leech_lightning_ems_ms >= LH_PREY_EMS_PULSE_MIN_INTERVAL_MS);
+            if (emit_ems) {
+                g_lh.last_leech_lightning_ems_ms = now;
+            }
+            const uint16_t vibro_sust_flags = static_cast<uint16_t>(
+                LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS | LH_FLAG_REPLACE_BY_HASH | LH_FLAG_SUSTAINED
+            );
+            lh_fill_packet(&batch[count++], LH_BUS_WEAPON_RECOIL, dom_zone,
                            dom_x, 0.35f, 0.25f, 0.40f,
-                           0.92f * scale, 0.96f, 255.0f, -115.0f, 76.0f, LH_WAVE_SQUARE,
-                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "LeechLightning");
-            lh_fill_packet(&batch[1], LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO,
-                           sh_x, 0.55f, 0.90f, 0.44f,
-                           (is_stabilised ? 0.64f : 0.45f) * scale, 0.90f, 220.0f, -105.0f, 78.0f, LH_WAVE_SQUARE,
-                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "LeechLightning");
-            count = 2;
+                           0.88f * scale, 0.96f, 255.0f, -115.0f, 110.0f, LH_WAVE_SQUARE,
+                           vibro_sust_flags, "LeechLightning");
+            lh_fill_packet(&batch[count++], LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO,
+                           sh_x, 0.55f, 0.90f, 0.46f,
+                           (is_stabilised ? 0.64f : 0.45f) * scale, 0.90f, 220.0f, -105.0f, 115.0f, LH_WAVE_SQUARE,
+                           vibro_sust_flags, "LeechLightning");
+            if (emit_ems) {
+                lh_fill_packet(&batch[count++], LH_BUS_WEAPON_RECOIL, dom_zone,
+                               dom_x, 0.35f, 0.25f, 0.40f,
+                               0.86f * scale, 0.98f, 260.0f, -115.0f, 55.0f, LH_WAVE_SQUARE,
+                               LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS | LH_FLAG_SUPPRESS_VIBRO,
+                               "LeechLightning");
+            }
+            lh_mark_sustained_active(LH_PREY_SUST_LEECH_LIGHTNING, now);
             break;
+        }
 
-        case LH_PREY_WEAP_LEECH_SUNBEAM:
+        case LH_PREY_WEAP_LEECH_SUNBEAM: {
             if (!lh_rate_allow(&g_lh.last_leech_beam_ms, now, 80ULL)) {
                 return false;
             }
-            lh_fill_packet(&batch[0], LH_BUS_WEAPON_RECOIL, dom_zone,
-                           dom_x, 0.35f, 0.25f, 0.48f,
-                           1.08f * scale, 0.88f, 165.0f, -112.0f, 115.0f, LH_WAVE_SQUARE,
-                           LH_FLAG_PREFER_EMS, "LeechSunbeam");
-            lh_fill_packet(&batch[1], LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO,
-                           sh_x, 0.55f, 0.90f, 0.58f,
-                           (is_stabilised ? 0.98f : 0.78f) * scale, 0.82f, 115.0f, -78.0f, 135.0f, LH_WAVE_SINE,
-                           LH_FLAG_PREFER_EMS, "LeechSunbeam");
-            count = 2;
-            if (is_stabilised) {
-                lh_fill_packet(&batch[2], LH_BUS_WEAPON_RECOIL, off_zone,
-                               off_x, 0.35f, 0.25f, 0.40f,
-                               0.72f * scale, 0.82f, 145.0f, -96.0f, 105.0f, LH_WAVE_SQUARE,
-                               LH_FLAG_PREFER_EMS, "LeechSunbeam");
-                count = 3;
+            if ((g_lh.active_sustained_mask & LH_PREY_SUST_LEECH_LIGHTNING) != 0u) {
+                (void)lh_stop_sustained_mask(LH_PREY_SUST_LEECH_LIGHTNING);
             }
+            bool emit_ems = (g_lh.last_leech_sunbeam_ems_ms == 0ULL) ||
+                            (now - g_lh.last_leech_sunbeam_ems_ms >= LH_PREY_EMS_PULSE_MIN_INTERVAL_MS);
+            if (emit_ems) {
+                g_lh.last_leech_sunbeam_ems_ms = now;
+            }
+            const uint16_t vibro_sust_flags = static_cast<uint16_t>(
+                LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS | LH_FLAG_REPLACE_BY_HASH | LH_FLAG_SUSTAINED
+            );
+            lh_fill_packet(&batch[count++], LH_BUS_WEAPON_RECOIL, dom_zone,
+                           dom_x, 0.35f, 0.25f, 0.48f,
+                           1.04f * scale, 0.88f, 165.0f, -112.0f, 120.0f, LH_WAVE_SQUARE,
+                           vibro_sust_flags, "LeechSunbeam");
+            lh_fill_packet(&batch[count++], LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO,
+                           sh_x, 0.55f, 0.90f, 0.72f,
+                           (is_stabilised ? 0.96f : 0.76f) * scale, 0.82f, 115.0f, -78.0f, 135.0f, LH_WAVE_SINE,
+                           vibro_sust_flags, "LeechSunbeam");
+            if (is_stabilised) {
+                lh_fill_packet(&batch[count++], LH_BUS_WEAPON_RECOIL, off_zone,
+                               off_x, 0.35f, 0.25f, 0.40f,
+                               0.70f * scale, 0.82f, 145.0f, -96.0f, 115.0f, LH_WAVE_SQUARE,
+                               vibro_sust_flags, "LeechSunbeam");
+            }
+            if (emit_ems) {
+                const uint16_t ems_pulse_flags = static_cast<uint16_t>(
+                    LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS | LH_FLAG_SUPPRESS_VIBRO
+                );
+                lh_fill_packet(&batch[count++], LH_BUS_WEAPON_RECOIL, dom_zone,
+                               dom_x, 0.35f, 0.25f, 0.48f,
+                               0.92f * scale, 0.90f, 170.0f, -112.0f, 55.0f, LH_WAVE_SQUARE,
+                               ems_pulse_flags, "LeechSunbeam");
+                if (is_stabilised) {
+                    lh_fill_packet(&batch[count++], LH_BUS_WEAPON_RECOIL, off_zone,
+                                   off_x, 0.35f, 0.25f, 0.40f,
+                                   0.66f * scale, 0.84f, 150.0f, -96.0f, 55.0f, LH_WAVE_SQUARE,
+                                   ems_pulse_flags, "LeechSunbeam");
+                }
+            }
+            lh_mark_sustained_active(LH_PREY_SUST_LEECH_SUNBEAM, now);
             break;
+        }
 
         case LH_PREY_WEAP_HIDER:
             lh_fill_packet(&batch[0], LH_BUS_WEAPON_RECOIL, dom_zone,
@@ -974,9 +1204,9 @@ extern "C" bool LH_Prey_ProcessWeaponFire(
                            0.85f * scale, 0.86f, 150.0f, -95.0f, 105.0f, LH_WAVE_IMPULSE,
                            LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "HiderWeapon");
             lh_fill_packet(&batch[1], LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO,
-                           sh_x, 0.55f, 0.90f, 0.48f,
+                           sh_x, 0.55f, 0.90f, 0.56f,
                            (is_stabilised ? 0.66f : 0.48f) * scale, 0.78f, 105.0f, -65.0f, 115.0f, LH_WAVE_IMPULSE,
-                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "HiderWeapon");
+                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "HiderWeapon");
             count = 2;
             break;
 
@@ -986,9 +1216,9 @@ extern "C" bool LH_Prey_ProcessWeaponFire(
                            0.76f * scale, 0.92f, 198.0f, -106.0f, 86.0f, LH_WAVE_IMPULSE,
                            LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "SpiritBowFire");
             lh_fill_packet(&batch[1], LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO,
-                           sh_x, 0.55f, 0.90f, 0.40f,
+                           sh_x, 0.55f, 0.90f, 0.44f,
                            0.44f * scale, 0.80f, 155.0f, -78.0f, 92.0f, LH_WAVE_TRIANGLE,
-                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "SpiritBowFire");
+                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "SpiritBowFire");
             count = 2;
             break;
 
@@ -1014,7 +1244,7 @@ extern "C" bool LH_Prey_ProcessWrenchHit(bool is_left_hand, bool hit_flesh) {
         lh_fill_packet(&batch[1], LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO,
                        sh_x, 0.55f, 0.90f, 0.46f,
                        0.56f, 0.78f, 92.0f, -58.0f, 110.0f, LH_WAVE_TRIANGLE,
-                       LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "WrenchHitFlesh");
+                       LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "WrenchHitFlesh");
         return lh_emit_batch(batch, 2);
     }
 
@@ -1072,44 +1302,59 @@ extern "C" bool LH_Prey_ProcessWeaponAction(
     bool is_left_hand,
     bool is_stabilised
 ) {
-    (void)is_stabilised;
-    LH_EventPacket pkt;
+    LH_EventPacket batch[2];
     switch (action) {
         case LH_PREY_WACT_LIGHTER_OPEN:
             /* Zippo lighter is held in off-hand. */
-            lh_fill_packet(&pkt, LH_BUS_UI_FEEDBACK, lh_arm_zone(!is_left_hand),
+            lh_fill_packet(&batch[0], LH_BUS_UI_FEEDBACK, lh_arm_zone(!is_left_hand),
                            lh_arm_x(!is_left_hand), 0.35f, 0.25f, 0.24f,
-                           0.40f, 0.90f, 230.0f, -80.0f, 36.0f, LH_WAVE_IMPULSE,
-                           LH_FLAG_SUPPRESS_EMS, "LighterOpen");
-            return lh_emit_one(&pkt);
+                           0.40f, 0.92f, 230.0f, -80.0f, 38.0f, LH_WAVE_IMPULSE,
+                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "LighterOpen");
+            return lh_emit_one(&batch[0]);
 
         case LH_PREY_WACT_LIGHTER_CLOSE:
-            lh_fill_packet(&pkt, LH_BUS_UI_FEEDBACK, lh_arm_zone(!is_left_hand),
+            lh_fill_packet(&batch[0], LH_BUS_UI_FEEDBACK, lh_arm_zone(!is_left_hand),
                            lh_arm_x(!is_left_hand), 0.35f, 0.25f, 0.24f,
-                           0.36f, 0.85f, 175.0f, -80.0f, 34.0f, LH_WAVE_IMPULSE,
-                           LH_FLAG_SUPPRESS_EMS, "LighterClose");
-            return lh_emit_one(&pkt);
+                           0.36f, 0.90f, 175.0f, -80.0f, 36.0f, LH_WAVE_IMPULSE,
+                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "LighterClose");
+            return lh_emit_one(&batch[0]);
 
         case LH_PREY_WACT_CRAWLER_PRIME:
-            lh_fill_packet(&pkt, LH_BUS_WEAPON_RECOIL, lh_arm_zone(is_left_hand),
+            lh_fill_packet(&batch[0], LH_BUS_WEAPON_RECOIL, lh_arm_zone(is_left_hand),
                            lh_arm_x(is_left_hand), 0.35f, 0.25f, 0.34f,
                            0.68f, 0.94f, 205.0f, -118.0f, 65.0f, LH_WAVE_IMPULSE,
                            LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "CrawlerPrime");
-            return lh_emit_one(&pkt);
+            return lh_emit_one(&batch[0]);
 
         case LH_PREY_WACT_RELOAD:
-            lh_fill_packet(&pkt, LH_BUS_UI_FEEDBACK, lh_arm_zone(is_left_hand),
+            (void)LH_Prey_StopAllSustained();
+            lh_fill_packet(&batch[0], LH_BUS_UI_FEEDBACK, lh_arm_zone(is_left_hand),
                            lh_arm_x(is_left_hand), 0.35f, 0.25f, 0.30f,
                            0.44f, 0.72f, 135.0f, -50.0f, 68.0f, LH_WAVE_TRIANGLE,
-                           LH_FLAG_SUPPRESS_EMS, "WeaponReload");
-            return lh_emit_one(&pkt);
+                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "WeaponReload");
+            if (is_stabilised) {
+                lh_fill_packet(&batch[1], LH_BUS_UI_FEEDBACK, lh_arm_zone(!is_left_hand),
+                               lh_arm_x(!is_left_hand), 0.35f, 0.25f, 0.26f,
+                               0.32f, 0.68f, 150.0f, -40.0f, 60.0f, LH_WAVE_TRIANGLE,
+                               LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "WeaponReload");
+                return lh_emit_batch(batch, 2);
+            }
+            return lh_emit_one(&batch[0]);
 
         case LH_PREY_WACT_SWITCH:
-            lh_fill_packet(&pkt, LH_BUS_UI_FEEDBACK, lh_arm_zone(is_left_hand),
+            (void)LH_Prey_StopAllSustained();
+            lh_fill_packet(&batch[0], LH_BUS_UI_FEEDBACK, lh_arm_zone(is_left_hand),
                            lh_arm_x(is_left_hand), 0.35f, 0.25f, 0.26f,
-                           0.30f, 0.78f, 160.0f, -40.0f, 40.0f, LH_WAVE_TRIANGLE,
-                           LH_FLAG_SUPPRESS_EMS, "WeaponSwitch");
-            return lh_emit_one(&pkt);
+                           0.30f, 0.85f, 160.0f, -40.0f, 40.0f, LH_WAVE_IMPULSE,
+                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "WeaponSwitch");
+            if (is_stabilised) {
+                lh_fill_packet(&batch[1], LH_BUS_UI_FEEDBACK, LH_ZONE_TORSO,
+                               lh_shoulder_x(is_left_hand), 0.55f, 0.90f, 0.32f,
+                               0.22f, 0.72f, 125.0f, -30.0f, 48.0f, LH_WAVE_TRIANGLE,
+                               LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "WeaponSwitch");
+                return lh_emit_batch(batch, 2);
+            }
+            return lh_emit_one(&batch[0]);
 
         default:
             return false;
@@ -1121,31 +1366,23 @@ extern "C" bool LH_Prey_ProcessWeaponAction(
  * ============================================================================ */
 
 extern "C" bool LH_Prey_ProcessSpiritWalkEnter(void) {
-    /* Ethereal separation wave expanding out from chest. */
-    LH_EventPacket batch[2];
-    lh_fill_packet(&batch[0], LH_BUS_ENVIRONMENT, LH_ZONE_TORSO,
-                   0.0f, 0.30f, 0.95f, 0.95f,
+    /* Ethereal separation wave expanding out symmetrically through front and back chest. */
+    LH_EventPacket pkt;
+    lh_fill_packet(&pkt, LH_BUS_ENVIRONMENT, LH_ZONE_TORSO,
+                   0.0f, 0.28f, 0.0f, 1.20f,
                    0.74f, 0.35f, 145.0f, 75.0f, 280.0f, LH_WAVE_SINE,
                    LH_FLAG_SUPPRESS_EMS, "SpiritWalkEnter");
-    lh_fill_packet(&batch[1], LH_BUS_ENVIRONMENT, LH_ZONE_TORSO,
-                   0.0f, 0.25f, -0.95f, 0.95f,
-                   0.56f, 0.30f, 110.0f, 75.0f, 300.0f, LH_WAVE_SINE,
-                   LH_FLAG_SUPPRESS_EMS, "SpiritWalkEnter");
-    return lh_emit_batch(batch, 2);
+    return lh_emit_one(&pkt);
 }
 
 extern "C" bool LH_Prey_ProcessSpiritWalkExit(void) {
-    /* Re-converging snap-back impulse back into physical chest. */
-    LH_EventPacket batch[2];
-    lh_fill_packet(&batch[0], LH_BUS_ENVIRONMENT, LH_ZONE_TORSO,
-                   0.0f, 0.25f, 0.95f, 0.82f,
+    /* Re-converging snap-back impulse back into physical chest (symmetric Z = 0.0f). */
+    LH_EventPacket pkt;
+    lh_fill_packet(&pkt, LH_BUS_ENVIRONMENT, LH_ZONE_TORSO,
+                   0.0f, 0.22f, 0.0f, 1.20f,
                    0.72f, 0.65f, 210.0f, -128.0f, 220.0f, LH_WAVE_SINE,
                    LH_FLAG_SUPPRESS_EMS, "SpiritWalkExit");
-    lh_fill_packet(&batch[1], LH_BUS_ENVIRONMENT, LH_ZONE_TORSO,
-                   0.0f, 0.15f, -0.95f, 0.78f,
-                   0.52f, 0.58f, 175.0f, -105.0f, 210.0f, LH_WAVE_SINE,
-                   LH_FLAG_SUPPRESS_EMS, "SpiritWalkExit");
-    return lh_emit_batch(batch, 2);
+    return lh_emit_one(&pkt);
 }
 
 extern "C" bool LH_Prey_ProcessSpiritLow(int spirit_pct) {
@@ -1178,7 +1415,7 @@ extern "C" bool LH_Prey_ProcessDeathwalkWraithHit(int damage_amount) {
     lh_fill_packet(&pkt, LH_BUS_CRITICAL_IMPACT, LH_ZONE_TORSO,
                    0.0f, 0.25f, 0.95f, 0.72f,
                    sev, 0.85f, 210.0f, -115.0f, 165.0f, LH_WAVE_SQUARE,
-                   LH_FLAG_PREFER_EMS, "DeathwalkWraithHit");
+                   LH_FLAG_SUPPRESS_EMS, "DeathwalkWraithHit");
     return lh_emit_one(&pkt);
 }
 
@@ -1202,16 +1439,12 @@ extern "C" bool LH_Prey_ProcessPortalTraverse(bool portal_fx_enabled) {
     if (!lh_rate_allow(&g_lh.last_portal_ms, now, 350ULL)) {
         return false;
     }
-    LH_EventPacket batch[2];
-    lh_fill_packet(&batch[0], LH_BUS_ENVIRONMENT, LH_ZONE_TORSO,
-                   0.0f, 0.20f, 0.95f, 0.95f,
-                   0.72f, 0.40f, 115.0f, 80.0f, 230.0f, LH_WAVE_SINE,
+    LH_EventPacket pkt;
+    lh_fill_packet(&pkt, LH_BUS_ENVIRONMENT, LH_ZONE_TORSO,
+                   0.0f, 0.20f, 0.0f, 1.20f,
+                   0.72f, 0.40f, 115.0f, 80.0f, 235.0f, LH_WAVE_SINE,
                    LH_FLAG_SUPPRESS_EMS, "PortalTraverse");
-    lh_fill_packet(&batch[1], LH_BUS_ENVIRONMENT, LH_ZONE_TORSO,
-                   0.0f, 0.20f, -0.95f, 0.95f,
-                   0.60f, 0.35f, 195.0f, -100.0f, 240.0f, LH_WAVE_SINE,
-                   LH_FLAG_SUPPRESS_EMS, "PortalTraverse");
-    return lh_emit_batch(batch, 2);
+    return lh_emit_one(&pkt);
 }
 
 extern "C" bool LH_Prey_ProcessGravityFlip(bool gravity_fx_enabled, float angle_deg) {
@@ -1327,7 +1560,7 @@ extern "C" bool LH_Prey_ProcessMountedGunFire(void) {
     lh_fill_packet(&batch[2], LH_BUS_WEAPON_RECOIL, LH_ZONE_TORSO,
                    0.0f, 0.35f, 0.92f, 0.58f,
                    0.62f, 0.82f, 92.0f, -58.0f, 105.0f, LH_WAVE_IMPULSE,
-                   LH_FLAG_ACTIVE_BRAKING | LH_FLAG_PREFER_EMS, "MountedGunFire");
+                   LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "MountedGunFire");
     return lh_emit_batch(batch, 3);
 }
 
@@ -1370,10 +1603,11 @@ extern "C" bool LH_Prey_ProcessExplosion(
     LH_Prey_Vec3 gnorm = gravity_normal ? LH_Prey_Vec3{ gravity_normal[0], gravity_normal[1], gravity_normal[2] } : LH_Prey_Vec3{ 0.0f, 0.0f, -1.0f };
 
     LH_Prey_TcsHitPoint hit = LH_Prey_ProjectWorldDelta(delta, vfwd, vleft, gnorm, true, false);
+    float torso_y = lh_clampf(hit.y, -0.80f, 0.80f);
 
     LH_EventPacket pkt;
     lh_fill_packet(&pkt, LH_BUS_ENVIRONMENT, LH_ZONE_TORSO,
-                   hit.x, hit.y, hit.z, 1.10f,
+                   hit.x, torso_y, hit.z, 1.10f,
                    energy, 0.72f, 68.0f, -44.0f, 260.0f, LH_WAVE_NOISE,
                    LH_FLAG_SUPPRESS_EMS, "Explosion3D");
     return lh_emit_one(&pkt);
@@ -1389,7 +1623,7 @@ extern "C" bool LH_Prey_ProcessScreenShake(float shake_volume, float duration_ms
     float dur    = lh_clampf(duration_ms, 90.0f, 260.0f);
     LH_EventPacket pkt;
     lh_fill_packet(&pkt, LH_BUS_ENVIRONMENT, LH_ZONE_TORSO,
-                   0.0f, 0.0f, 0.85f, 1.15f,
+                   0.0f, 0.0f, 0.0f, 1.20f,
                    energy, 0.35f, 56.0f, -28.0f, dur, LH_WAVE_NOISE,
                    LH_FLAG_SUPPRESS_EMS, "ScreenShake");
     return lh_emit_one(&pkt);
@@ -1443,7 +1677,7 @@ extern "C" bool LH_Prey_ProcessForcefieldBump(
     lh_fill_packet(&pkt, LH_BUS_ENVIRONMENT, LH_ZONE_TORSO,
                    hit.x, hit.y, hit.z, 0.78f,
                    0.75f, 0.90f, 225.0f, -115.0f, 145.0f, LH_WAVE_SQUARE,
-                   LH_FLAG_PREFER_EMS, "ForcefieldBump");
+                   LH_FLAG_SUPPRESS_EMS, "ForcefieldBump");
     return lh_emit_one(&pkt);
 }
 
@@ -1472,7 +1706,7 @@ extern "C" bool LH_Prey_ProcessFootstep(bool footsteps_enabled, float speed_norm
     LH_EventPacket pkt;
     lh_fill_packet(&pkt, LH_BUS_ENVIRONMENT, LH_ZONE_FEET,
                    0.0f, -1.25f, 0.15f, 0.48f,
-                   energy, 0.62f, 58.0f, -22.0f, 52.0f, LH_WAVE_SINE,
+                   energy, 0.62f, 58.0f, -22.0f, 65.0f, LH_WAVE_SINE,
                    LH_FLAG_SUPPRESS_EMS, "Footstep");
     return lh_emit_one(&pkt);
 }
@@ -1496,8 +1730,8 @@ extern "C" bool LH_Prey_ProcessHealSource(LH_Prey_HealSource source, int amount)
 }
 
 extern "C" bool LH_Prey_ProcessPickup(LH_Prey_PickupKind kind, int amount, bool is_left_hand) {
-    (void)amount;
     uint64_t now = lh_prey_now_ms();
+    int clamped_amt = (amount > 0) ? amount : 0;
 
     /* Deduplicate PickupHealth immediately following HealthSpore/HealthBasin. */
     if (kind == LH_PREY_PICKUP_HEALTH &&
@@ -1507,40 +1741,55 @@ extern "C" bool LH_Prey_ProcessPickup(LH_Prey_PickupKind kind, int amount, bool 
         return false;
     }
 
-    if (!lh_rate_allow(&g_lh.last_pickup_ms, now, 70ULL)) {
+    uint64_t *cat_timer = &g_lh.last_pickup_ammo_ms;
+    switch (kind) {
+        case LH_PREY_PICKUP_HEALTH: cat_timer = &g_lh.last_pickup_health_ms; break;
+        case LH_PREY_PICKUP_SPIRIT: cat_timer = &g_lh.last_pickup_spirit_ms; break;
+        case LH_PREY_PICKUP_WEAPON: cat_timer = &g_lh.last_pickup_weapon_ms; break;
+        case LH_PREY_PICKUP_AMMO:
+        default:                    cat_timer = &g_lh.last_pickup_ammo_ms;   break;
+    }
+
+    if (!lh_rate_allow(cat_timer, now, 70ULL)) {
         return false;
     }
 
     LH_EventPacket pkt;
     switch (kind) {
-        case LH_PREY_PICKUP_HEALTH:
+        case LH_PREY_PICKUP_HEALTH: {
+            float energy = lh_clampf(0.36f + static_cast<float>(clamped_amt) * 0.008f, 0.36f, 0.64f);
             lh_fill_packet(&pkt, LH_BUS_PLAYER_VITALS, LH_ZONE_TORSO,
                            0.0f, 0.25f, 0.92f, 0.72f,
-                           0.44f, 0.42f, 96.0f, 54.0f, 130.0f, LH_WAVE_SINE,
+                           energy, 0.42f, 96.0f, 54.0f, 130.0f, LH_WAVE_SINE,
                            LH_FLAG_SUPPRESS_EMS, "PickupHealth");
             return lh_emit_one(&pkt);
+        }
 
-        case LH_PREY_PICKUP_SPIRIT:
+        case LH_PREY_PICKUP_SPIRIT: {
+            float energy = lh_clampf(0.38f + static_cast<float>(clamped_amt) * 0.006f, 0.38f, 0.66f);
             lh_fill_packet(&pkt, LH_BUS_PLAYER_VITALS, LH_ZONE_TORSO,
                            0.0f, 0.42f, 0.92f, 0.74f,
-                           0.46f, 0.40f, 140.0f, 75.0f, 155.0f, LH_WAVE_SINE,
+                           energy, 0.40f, 140.0f, 75.0f, 155.0f, LH_WAVE_SINE,
                            LH_FLAG_SUPPRESS_EMS, "PickupSpirit");
             return lh_emit_one(&pkt);
+        }
 
         case LH_PREY_PICKUP_WEAPON:
             lh_fill_packet(&pkt, LH_BUS_UI_FEEDBACK, lh_arm_zone(is_left_hand),
                            lh_arm_x(is_left_hand), 0.35f, 0.25f, 0.34f,
                            0.48f, 0.78f, 145.0f, -35.0f, 88.0f, LH_WAVE_TRIANGLE,
-                           LH_FLAG_SUPPRESS_EMS, "PickupWeapon");
+                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "PickupWeapon");
             return lh_emit_one(&pkt);
 
         case LH_PREY_PICKUP_AMMO:
-        default:
+        default: {
+            float energy = lh_clampf(0.28f + static_cast<float>(clamped_amt) * 0.004f, 0.28f, 0.48f);
             lh_fill_packet(&pkt, LH_BUS_UI_FEEDBACK, lh_arm_zone(is_left_hand),
                            lh_arm_x(is_left_hand), 0.35f, 0.25f, 0.28f,
-                           0.32f, 0.74f, 150.0f, -25.0f, 52.0f, LH_WAVE_TRIANGLE,
-                           LH_FLAG_SUPPRESS_EMS, "PickupAmmo");
+                           energy, 0.74f, 150.0f, -25.0f, 65.0f, LH_WAVE_TRIANGLE,
+                           LH_FLAG_ACTIVE_BRAKING | LH_FLAG_SUPPRESS_EMS, "PickupAmmo");
             return lh_emit_one(&pkt);
+        }
     }
 }
 
@@ -1582,10 +1831,28 @@ extern "C" void LH_Prey_ProcessFrameState(
     }
 
     if (!in_game || in_cinematic) {
+        LH_Prey_StopAllSustained();
         g_lh.heartbeat_dub_pending = false;
         g_lh.prev_gravity_normal = cur_g;
         g_lh.last_wall_walking = is_wall_walking;
         return;
+    }
+
+    if (is_dead || in_vehicle) {
+        LH_Prey_StopAllSustained();
+    } else if (g_lh.active_sustained_mask != 0u) {
+        uint32_t stale_mask = 0u;
+        for (int i = 0; i < 2; ++i) {
+            uint32_t bit = (1u << i);
+            if ((g_lh.active_sustained_mask & bit) != 0u &&
+                now_ms >= g_lh.sustained_last_tick_ms[i] &&
+                (now_ms - g_lh.sustained_last_tick_ms[i]) >= 170ULL) {
+                stale_mask |= bit;
+            }
+        }
+        if (stale_mask != 0u) {
+            lh_stop_sustained_mask(stale_mask);
+        }
     }
 
     /* First live frame after map/save load: seed baselines silently to prevent spikes. */
@@ -1637,7 +1904,7 @@ extern "C" void LH_Prey_ProcessFrameState(
         lh_fill_packet(&dub, LH_BUS_PLAYER_VITALS, LH_ZONE_TORSO,
                        -0.30f, 0.65f, 0.95f, 0.40f,
                        g_lh.pending_heartbeat_dub_energy, 0.55f,
-                       52.0f, -16.0f, 75.0f, LH_WAVE_SINE,
+                       52.0f, -16.0f, 85.0f, LH_WAVE_SINE,
                        LH_FLAG_SUPPRESS_EMS, "HeartbeatDub");
         lh_emit_one(&dub);
     }
@@ -1905,12 +2172,17 @@ static void lh_sync_cvars(void) {
         if (!host || !host[0]) host = LH_UDP_DEFAULT_HOST;
         if (port < 1 || port > 65535) port = LH_UDP_DEFAULT_PORT;
         lh_udp_configure(host, static_cast<uint16_t>(port));
+        lh_udp_send_set_active_game("standalone-PreyVR");
         lh_host.ClearModified();
         lh_port.ClearModified();
     }
 
     if (lh_enable.IsModified()) {
-        lh_udp_set_enabled(lh_enable.GetBool());
+        bool en = lh_enable.GetBool();
+        lh_udp_set_enabled(en);
+        if (en) {
+            lh_udp_send_set_active_game("standalone-PreyVR");
+        }
         lh_enable.ClearModified();
     }
 
@@ -2029,7 +2301,7 @@ static LH_Prey_WeaponId lh_classify_weapon(hhWeapon *weapon, hhWeaponFireControl
     }
 
     if (weapon->IsType(hhWeaponRocketLauncher::Type)) {
-        return LH_PREY_WEAP_HIDER;
+        return LH_PREY_WEAP_AUTOCANNON_GRENADE;
     }
 
     /* Check weapon dict / spawnArgs name for Wrench (`weaponobj_wrench` uses base hhWeapon). */

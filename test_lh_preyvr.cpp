@@ -296,7 +296,7 @@ static void test_damage_classification_and_synthesis() {
     const float grav[3]  = { 0.0f, 0.0f, -1.0f };
     LH_EventPacket pkts[8];
 
-    /* Lateral flank hit must emit strictly 1 packet (no side duplication), PREFER_EMS, pure cylinder */
+    /* Lateral flank hit must emit strictly 1 packet (no side duplication), SUPPRESS_EMS on torso, pure cylinder */
     drain_rx();
     const float src_left[3] = { 0.0f, 100.0f, 0.0f };
     EXPECT_TRUE(LH_Prey_ProcessDamage(24, LH_PREY_DMG_RIFLE, false, src_left, nullptr, chest, fwd, left, grav, true), "send rifle hit");
@@ -304,19 +304,24 @@ static void test_damage_classification_and_synthesis() {
     EXPECT_TRUE(n == 1, "lateral damage must send strictly 1 packet");
     EXPECT_TRUE(pkts[0].bus_id == LH_BUS_CRITICAL_IMPACT, "critical impact bus");
     EXPECT_TRUE(pkts[0].payload.synth.effect_hash == lh_fnv1a_hash("DamageRifle"), "DamageRifle hash");
-    EXPECT_TRUE(has_exclusive_ems_flag(pkts[0].flags) && (pkts[0].flags & LH_FLAG_PREFER_EMS), "DamageRifle PREFER_EMS");
+    EXPECT_TRUE(has_exclusive_ems_flag(pkts[0].flags) && (pkts[0].flags & LH_FLAG_SUPPRESS_EMS), "DamageRifle SUPPRESS_EMS");
+    EXPECT_TRUE((pkts[0].flags & LH_FLAG_PENETRATION) == 0, "C.1 non-piercing rifle hit must not set PENETRATION");
     EXPECT_NEAR(pkts[0].entry_pos[0], -1.0f, 0.01f, "left hit X == -1");
     EXPECT_NEAR(pkts[0].entry_pos[2],  0.0f, 0.01f, "left hit Z == 0");
 
-    /* Headshot */
+    /* Headshot: HEAD + collarbone TORSO accent */
     drain_rx();
     const float src_front[3] = { 100.0f, 0.0f, 10.0f };
     EXPECT_TRUE(LH_Prey_ProcessDamage(30, LH_PREY_DMG_PLASMA, true, src_front, nullptr, chest, fwd, left, grav, true), "send headshot");
     n = recv_packets(pkts, 8);
-    EXPECT_TRUE(n == 1, "headshot 1 packet");
-    EXPECT_TRUE(pkts[0].zone_hint == LH_ZONE_HEAD, "LH_ZONE_HEAD");
+    EXPECT_TRUE(n == 2, "headshot 2-packet batch (HEAD + collarbone TORSO)");
+    EXPECT_TRUE(pkts[0].zone_hint == LH_ZONE_HEAD, "pkts[0] LH_ZONE_HEAD");
     EXPECT_TRUE((pkts[0].flags & LH_FLAG_HEADSHOT) != 0, "LH_FLAG_HEADSHOT set");
+    EXPECT_TRUE((pkts[0].flags & LH_FLAG_SUPPRESS_EMS) != 0, "HEAD SUPPRESS_EMS");
     EXPECT_NEAR(pkts[0].entry_pos[1], 1.35f, 0.01f, "headshot Y == +1.35");
+    EXPECT_TRUE(pkts[1].zone_hint == LH_ZONE_TORSO, "pkts[1] collarbone LH_ZONE_TORSO");
+    EXPECT_TRUE((pkts[1].flags & LH_FLAG_SUPPRESS_EMS) != 0, "collarbone SUPPRESS_EMS");
+    EXPECT_TRUE(pkts[1].payload.synth.effect_hash == pkts[0].payload.synth.effect_hash, "headshot batch shared hash");
 
     /* Acid & Freeze must SUPPRESS_EMS */
     drain_rx();
@@ -342,22 +347,22 @@ static void test_damage_classification_and_synthesis() {
     EXPECT_TRUE(pkts[1].payload.synth.effect_hash == pkts[0].payload.synth.effect_hash, "shared batch hash");
     EXPECT_TRUE((pkts[0].flags & LH_FLAG_SUPPRESS_EMS) && has_exclusive_ems_flag(pkts[0].flags), "DamageFall SUPPRESS_EMS");
 
-    /* Physical body hit during Spirit Walk */
+    /* Physical body hit during Spirit Walk (single Z=0 central/directional packet, SUPPRESS_EMS) */
     drain_rx();
     EXPECT_TRUE(LH_Prey_ProcessBodyInSpiritDamage(25, src_front, nullptr, chest, fwd, left, grav, true), "body in spirit");
     n = recv_packets(pkts, 8);
-    EXPECT_TRUE(n == 2, "DamageBodyInSpirit 2-packet batch");
+    EXPECT_TRUE(n == 1, "DamageBodyInSpirit 1-packet");
     EXPECT_TRUE(pkts[0].payload.synth.effect_hash == lh_fnv1a_hash("DamageBodyInSpirit"), "DamageBodyInSpirit hash");
-    EXPECT_TRUE(pkts[1].payload.synth.effect_hash == pkts[0].payload.synth.effect_hash, "shared batch hash");
+    EXPECT_TRUE((pkts[0].flags & LH_FLAG_SUPPRESS_EMS) && has_exclusive_ems_flag(pkts[0].flags), "DamageBodyInSpirit SUPPRESS_EMS");
 
-    /* PlayerDeath: BYPASS_LIMITER | SUPPRESS_EMS */
+    /* PlayerDeath: single central Z=0 packet, BYPASS_LIMITER | SUPPRESS_EMS */
     drain_rx();
     EXPECT_TRUE(LH_Prey_ProcessPlayerDeath(), "death");
     n = recv_packets(pkts, 8);
-    EXPECT_TRUE(n == 2, "PlayerDeath 2-packet batch");
+    EXPECT_TRUE(n == 1, "PlayerDeath 1 central Z=0 packet");
+    EXPECT_NEAR(pkts[0].entry_pos[2], 0.0f, 0.01f, "PlayerDeath central Z == 0.0f");
     EXPECT_TRUE((pkts[0].flags & LH_FLAG_BYPASS_LIMITER) && (pkts[0].flags & LH_FLAG_SUPPRESS_EMS) && has_exclusive_ems_flag(pkts[0].flags), "PlayerDeath flags");
     EXPECT_TRUE(pkts[0].payload.synth.effect_hash == lh_fnv1a_hash("PlayerDeath"), "PlayerDeath hash");
-    EXPECT_TRUE(pkts[1].payload.synth.effect_hash == pkts[0].payload.synth.effect_hash, "shared death hash");
 
     g_tests_passed++;
 }
@@ -380,7 +385,8 @@ static void test_prey_arsenal_and_leech_modes() {
     EXPECT_NEAR(pkts[1].entry_pos[0], 0.55f, 0.01f, "RH shoulder X == +0.55");
     EXPECT_TRUE(pkts[0].payload.synth.effect_hash == lh_fnv1a_hash("RifleSniper"), "RifleSniper hash");
     EXPECT_TRUE(pkts[1].payload.synth.effect_hash == pkts[0].payload.synth.effect_hash, "shared RifleSniper hash");
-    EXPECT_TRUE((pkts[0].flags & LH_FLAG_PREFER_EMS) && has_exclusive_ems_flag(pkts[0].flags), "RifleSniper PREFER_EMS");
+    EXPECT_TRUE((pkts[0].flags & LH_FLAG_PREFER_EMS) && has_exclusive_ems_flag(pkts[0].flags), "RifleSniper arm PREFER_EMS");
+    EXPECT_TRUE((pkts[1].flags & LH_FLAG_SUPPRESS_EMS) && has_exclusive_ems_flag(pkts[1].flags), "RifleSniper torso SUPPRESS_EMS");
 
     /* Left-hand 2H stabilised AutoCannon -> 3 packets (Left Arm -1.40, Left Shoulder -0.55, Right Off-Hand +1.40) */
     drain_rx();
@@ -393,7 +399,12 @@ static void test_prey_arsenal_and_leech_modes() {
     EXPECT_NEAR(pkts[2].entry_pos[0],  1.40f, 0.01f, "RH off-hand X == +1.40");
     for (size_t i = 0; i < n; ++i) {
         EXPECT_TRUE(pkts[i].payload.synth.effect_hash == lh_fnv1a_hash("AutoCannon"), "shared AutoCannon hash");
-        EXPECT_TRUE((pkts[i].flags & LH_FLAG_PREFER_EMS) && has_exclusive_ems_flag(pkts[i].flags), "AutoCannon PREFER_EMS");
+        EXPECT_TRUE(has_exclusive_ems_flag(pkts[i].flags), "AutoCannon exclusive EMS flag");
+        if (pkts[i].zone_hint == LH_ZONE_TORSO) {
+            EXPECT_TRUE((pkts[i].flags & LH_FLAG_SUPPRESS_EMS) != 0, "AutoCannon torso SUPPRESS_EMS");
+        } else {
+            EXPECT_TRUE((pkts[i].flags & LH_FLAG_PREFER_EMS) != 0, "AutoCannon arm PREFER_EMS");
+        }
     }
 
     /* All 4 Leech Gun firing modes + LeechDrain */
@@ -416,15 +427,18 @@ static void test_prey_arsenal_and_leech_modes() {
         n = recv_packets(pkts, 8);
         EXPECT_TRUE(n >= leech_cases[c].min_pkts, "leech mode packet count");
         uint32_t expected_hash = lh_fnv1a_hash(leech_cases[c].tag);
+        bool saw_prefer_ems_arm = false;
         for (size_t i = 0; i < n; ++i) {
             EXPECT_TRUE(pkts[i].payload.synth.effect_hash == expected_hash, "leech mode shared hash");
             EXPECT_TRUE(has_exclusive_ems_flag(pkts[i].flags), "leech exclusive EMS");
-            if (leech_cases[c].expect_ems) {
-                EXPECT_TRUE((pkts[i].flags & LH_FLAG_PREFER_EMS) != 0, "expected PREFER_EMS");
-            } else {
-                EXPECT_TRUE((pkts[i].flags & LH_FLAG_SUPPRESS_EMS) != 0, "expected SUPPRESS_EMS");
+            if (pkts[i].zone_hint == LH_ZONE_TORSO) {
+                EXPECT_TRUE((pkts[i].flags & LH_FLAG_SUPPRESS_EMS) != 0, "leech torso must use SUPPRESS_EMS");
+            }
+            if ((pkts[i].flags & LH_FLAG_PREFER_EMS) != 0) {
+                saw_prefer_ems_arm = true;
             }
         }
+        EXPECT_TRUE(saw_prefer_ems_arm == leech_cases[c].expect_ems, "leech expected arm PREFER_EMS presence");
     }
 
     /* LeechDrain */
@@ -530,8 +544,8 @@ static void test_prey_mechanics_frame_and_vitals() {
     drain_rx();
     EXPECT_TRUE(LH_Prey_ProcessPortalTraverse(true), "portal enabled sends");
     n = recv_packets(pkts, 8);
-    EXPECT_TRUE(n == 2 && pkts[0].payload.synth.effect_hash == lh_fnv1a_hash("PortalTraverse") &&
-                pkts[1].payload.synth.effect_hash == pkts[0].payload.synth.effect_hash, "PortalTraverse 2-pkt batch");
+    EXPECT_TRUE(n == 1 && pkts[0].payload.synth.effect_hash == lh_fnv1a_hash("PortalTraverse") &&
+                fabsf(pkts[0].entry_pos[2]) < 0.01f, "PortalTraverse single Z=0 packet");
 
     /* HealthSpore deduplicates immediately following PickupHealth */
     LH_Prey_ResetState();
@@ -580,6 +594,7 @@ static void test_all_lh_test_commands() {
 
     LH_EventPacket pkts[8];
     for (size_t i = 0; i < sizeof(effects) / sizeof(effects[0]); ++i) {
+        LH_Prey_StopAllSustained();
         drain_rx();
         bool ok = LH_Prey_TriggerTestEffect(effects[i], false, true);
         EXPECT_TRUE(ok, effects[i]);
@@ -588,6 +603,7 @@ static void test_all_lh_test_commands() {
         uint32_t batch_hash = pkts[0].payload.synth.effect_hash;
         EXPECT_TRUE(batch_hash != 0u, "effect_hash must be non-zero");
         for (size_t k = 0; k < n; ++k) {
+            EXPECT_TRUE(pkts[k].payload_type == LH_PAYLOAD_PARAMETRIC, "lh_test emits parametric packets");
             EXPECT_TRUE(pkts[k].payload.synth.effect_hash == batch_hash, "all batch packets share effect_hash");
             EXPECT_TRUE(has_exclusive_ems_flag(pkts[k].flags), "every packet has exclusive PREFER_EMS or SUPPRESS_EMS");
             EXPECT_TRUE(std::isfinite(pkts[k].entry_pos[0]) &&
@@ -598,6 +614,7 @@ static void test_all_lh_test_commands() {
             EXPECT_NEAR(pkts[0].entry_pos[0], -1.0f, 0.01f, "lh_test ceiling_left hits LEFT (-X)");
         }
     }
+    LH_Prey_StopAllSustained();
 
     EXPECT_TRUE(!LH_Prey_TriggerTestEffect("nonexistent_effect", false, false), "unknown effect returns false");
 
@@ -605,6 +622,168 @@ static void test_all_lh_test_commands() {
     lh_udp_get_stats(&st);
     EXPECT_TRUE(st.socket_ready && st.packets_sent > 50 && st.send_errors == 0, "clean UDP loopback telemetry stats");
 
+    g_tests_passed++;
+}
+
+/* ============================================================================
+ * 7. Wave 6 Control, Anti-Tetanus Leech EMS, C.2 Penetration, Pickups & Actions
+ * ============================================================================ */
+
+static void test_wave6_anti_tetanus_c2_pickups_and_stabilised_actions() {
+    LH_EventPacket pkts[8];
+    size_t n;
+
+    /* 1. SetActiveGame Control packet on LH_Prey_Init / reconnect */
+    LH_Prey_Shutdown();
+    drain_rx();
+    EXPECT_TRUE(lh_udp_init("127.0.0.1", g_rx_port), "re-init UDP");
+    lh_udp_set_enabled(true);
+    lh_udp_set_intensity(1.0f);
+    LH_Prey_Init();
+    n = recv_packets(pkts, 8);
+    EXPECT_TRUE(n >= 1 && pkts[0].payload_type == LH_PAYLOAD_CONTROL &&
+                pkts[0].payload.control.control_op == LH_CONTROL_SET_ACTIVE_GAME &&
+                strcmp(pkts[0].payload.control.data.game_id, "standalone-PreyVR") == 0,
+                "LH_Prey_Init sends SetActiveGame('standalone-PreyVR')");
+
+    /* 2. Heavy piercing Rifle torso hit -> C.2 Trajectory with zeroed 0x38..0x3F */
+    const float chest[3] = { 0.0f, 0.0f, 0.0f };
+    const float fwd[3]   = { 1.0f, 0.0f, 0.0f };
+    const float left[3]  = { 0.0f, 1.0f, 0.0f };
+    const float grav[3]  = { 0.0f, 0.0f, -1.0f };
+    const float src_front[3] = { 100.0f, 0.0f, 0.0f };
+    drain_rx();
+    EXPECT_TRUE(LH_Prey_ProcessDamage(60, LH_PREY_DMG_RIFLE, false, src_front, nullptr, chest, fwd, left, grav, true),
+                "heavy torso rifle damage");
+    n = recv_packets(pkts, 8);
+    EXPECT_TRUE(n == 1 && (pkts[0].flags & LH_FLAG_PENETRATION) != 0, "C.2 penetration flag set");
+    EXPECT_TRUE(pkts[0].payload_type == LH_PAYLOAD_PARAMETRIC, "C.2 uses Parametric payload type");
+    bool traj_reserved_zero = true;
+    for (size_t r = 0; r < sizeof(pkts[0].payload.trajectory.reserved); ++r) {
+        if (pkts[0].payload.trajectory.reserved[r] != 0u) traj_reserved_zero = false;
+    }
+    EXPECT_TRUE(traj_reserved_zero, "C.2 penetration must zero bytes 0x38..0x3F");
+    EXPECT_NEAR(pkts[0].payload.trajectory.exit_dir[2], -1.0f, 0.02f, "front shot exits backward (-Z)");
+    EXPECT_TRUE(pkts[0].payload.trajectory.penetration_depth >= 0.55f &&
+                pkts[0].payload.trajectory.exit_energy > 0.40f, "valid C.2 depth and exit_energy");
+
+    /* 3. DamageExplosion BYPASS_LIMITER & ProcessExplosion torso y clamp [-0.80..0.80] */
+    drain_rx();
+    EXPECT_TRUE(LH_Prey_ProcessDamage(35, LH_PREY_DMG_EXPLOSION, false, src_front, nullptr, chest, fwd, left, grav, true),
+                "explosion damage");
+    n = recv_packets(pkts, 8);
+    EXPECT_TRUE(n == 1 && (pkts[0].flags & LH_FLAG_BYPASS_LIMITER) != 0 &&
+                (pkts[0].flags & LH_FLAG_SUPPRESS_EMS) != 0, "DamageExplosion BYPASS_LIMITER + SUPPRESS_EMS");
+
+    const float high_exp[3] = { 100.0f, 0.0f, 120.0f };
+    LH_Prey_ResetState();
+    drain_rx();
+    EXPECT_TRUE(LH_Prey_ProcessExplosion(high_exp, 250.0f, 100.0f, chest, fwd, left, grav), "high explosion");
+    n = recv_packets(pkts, 8);
+    EXPECT_TRUE(n == 1 && pkts[0].entry_pos[1] >= -0.80f && pkts[0].entry_pos[1] <= 0.80f,
+                "ProcessExplosion torso y clamped to [-0.80, 0.80]");
+
+    /* 4. Anti-Tetanus LeechLightning / LeechSunbeam pacing + Wave 6 sustained + StopByHash */
+    LH_Prey_ResetState();
+    LH_Prey_SetTestNowMs(10000ULL);
+    drain_rx();
+    EXPECT_TRUE(LH_Prey_ProcessWeaponFire(LH_PREY_WEAP_LEECH_LIGHTNING, false, false, 1.0f), "lightning t=10000");
+    n = recv_packets(pkts, 8);
+    EXPECT_TRUE(n == 3, "t=10000: arm vibro + torso vibro + arm EMS pulse");
+    EXPECT_TRUE((pkts[0].flags & LH_FLAG_SUSTAINED) && (pkts[0].flags & LH_FLAG_REPLACE_BY_HASH), "vibro sustained");
+    EXPECT_TRUE((pkts[2].flags & LH_FLAG_PREFER_EMS) && (pkts[2].flags & LH_FLAG_SUPPRESS_VIBRO), "arm EMS pulse");
+
+    LH_Prey_SetTestNowMs(10100ULL); /* +100 ms (< 285 ms) */
+    drain_rx();
+    EXPECT_TRUE(LH_Prey_ProcessWeaponFire(LH_PREY_WEAP_LEECH_LIGHTNING, false, false, 1.0f), "lightning t=10100");
+    n = recv_packets(pkts, 8);
+    EXPECT_TRUE(n == 2, "t=10100: EMS gated during 220ms+ off-gap, vibro sustained continues");
+    for (size_t i = 0; i < n; ++i) {
+        EXPECT_TRUE((pkts[i].flags & LH_FLAG_PREFER_EMS) == 0, "no EMS during refractory window");
+    }
+
+    LH_Prey_SetTestNowMs(10300ULL); /* +300 ms from 10000 (>= 285 ms) */
+    drain_rx();
+    EXPECT_TRUE(LH_Prey_ProcessWeaponFire(LH_PREY_WEAP_LEECH_LIGHTNING, false, false, 1.0f), "lightning t=10300");
+    n = recv_packets(pkts, 8);
+    EXPECT_TRUE(n == 3 && (pkts[2].flags & LH_FLAG_PREFER_EMS), "t=10300: EMS resumes after >= 285 ms");
+
+    /* Idle timeout >= 170 ms emits StopByHash via ProcessFrameState */
+    const float g_floor[3] = { 0.0f, 0.0f, -1.0f };
+    LH_Prey_ProcessFrameState(10350ULL, true, false, false, 100, 100, 100, false, false, false, false, g_floor, false, false, false, false);
+    drain_rx();
+    LH_Prey_ProcessFrameState(10500ULL, true, false, false, 100, 100, 100, false, false, false, false, g_floor, false, false, false, false);
+    n = recv_packets(pkts, 8);
+    EXPECT_TRUE(n >= 1 && pkts[0].payload_type == LH_PAYLOAD_CONTROL &&
+                pkts[0].payload.control.control_op == LH_CONTROL_STOP_BY_HASH &&
+                pkts[0].payload.control.data.stop.effect_hash == lh_fnv1a_hash("LeechLightning"),
+                "idle timeout sends Control StopByHash for LeechLightning");
+    EXPECT_TRUE(LH_Prey_GetActiveSustainedMask() == 0u, "active sustained mask cleared");
+
+    /* 5. ProcessPickup per-category 70 ms rate limits & amount scaling */
+    LH_Prey_SetTestNowMs(12000ULL);
+    drain_rx();
+    EXPECT_TRUE(LH_Prey_ProcessPickup(LH_PREY_PICKUP_HEALTH, 5, false), "health small");
+    n = recv_packets(pkts, 8);
+    float e_health_small = pkts[0].payload.synth.energy;
+    EXPECT_TRUE(LH_Prey_ProcessPickup(LH_PREY_PICKUP_AMMO, 30, false), "ammo immediately after health succeeds");
+    n = recv_packets(pkts, 8);
+    EXPECT_TRUE(!LH_Prey_ProcessPickup(LH_PREY_PICKUP_AMMO, 30, false), "second ammo within 70ms gated");
+
+    LH_Prey_SetTestNowMs(12100ULL);
+    drain_rx();
+    EXPECT_TRUE(LH_Prey_ProcessPickup(LH_PREY_PICKUP_HEALTH, 35, false), "health large");
+    n = recv_packets(pkts, 8);
+    EXPECT_TRUE(pkts[0].payload.synth.energy > e_health_small, "pickup health energy scales with amount");
+
+    /* 6. ProcessWeaponAction is_stabilised + ACTIVE_BRAKING, and WrenchSwing no PREFER_EMS */
+    drain_rx();
+    EXPECT_TRUE(LH_Prey_ProcessWeaponAction(LH_PREY_WACT_RELOAD, false, true), "stabilised reload");
+    n = recv_packets(pkts, 8);
+    EXPECT_TRUE(n == 2 && (pkts[0].flags & LH_FLAG_ACTIVE_BRAKING) &&
+                pkts[1].zone_hint == LH_ZONE_ARM_LEFT, "stabilised reload adds off-hand packet");
+
+    drain_rx();
+    EXPECT_TRUE(LH_Prey_ProcessWeaponFire(LH_PREY_WEAP_WRENCH, false, false, 1.0f), "wrench swing");
+    n = recv_packets(pkts, 8);
+    EXPECT_TRUE(n == 1 && (pkts[0].flags & LH_FLAG_SUPPRESS_EMS) && !(pkts[0].flags & LH_FLAG_PREFER_EMS),
+                "WrenchSwing never emits PREFER_EMS");
+
+    /* 7. Overhead explosion & fire stay on LH_ZONE_TORSO (no HEAD / HEADSHOT promotion) */
+    LH_Prey_ResetState();
+    drain_rx();
+    const float overhead_src[3] = { 0.0f, 0.0f, 40.0f };
+    EXPECT_TRUE(LH_Prey_ProcessDamage(35, LH_PREY_DMG_EXPLOSION, true, overhead_src, nullptr, chest, fwd, left, grav, true),
+                "overhead explosion");
+    n = recv_packets(pkts, 8);
+    EXPECT_TRUE(n == 1 && pkts[0].zone_hint == LH_ZONE_TORSO &&
+                (pkts[0].flags & LH_FLAG_HEADSHOT) == 0u &&
+                pkts[0].entry_pos[1] <= 0.80f &&
+                pkts[0].payload.synth.effect_hash == lh_fnv1a_hash("DamageExplosion"),
+                "Overhead explosion stays on LH_ZONE_TORSO without LH_FLAG_HEADSHOT");
+
+    EXPECT_TRUE(LH_Prey_ProcessDamage(18, LH_PREY_DMG_FIRE, true, overhead_src, nullptr, chest, fwd, left, grav, true),
+                "overhead fire");
+    n = recv_packets(pkts, 8);
+    EXPECT_TRUE(n == 1 && pkts[0].zone_hint == LH_ZONE_TORSO &&
+                (pkts[0].flags & LH_FLAG_HEADSHOT) == 0u &&
+                pkts[0].payload.synth.effect_hash == lh_fnv1a_hash("DamageFire"),
+                "Overhead fire stays on LH_ZONE_TORSO without LH_FLAG_HEADSHOT");
+
+    /* 8. LH_Prey_ResetState stops active sustained loops before zeroing state */
+    LH_Prey_SetTestNowMs(20000ULL);
+    EXPECT_TRUE(LH_Prey_ProcessWeaponFire(LH_PREY_WEAP_LEECH_LIGHTNING, false, false, 1.0f), "arm LeechLightning");
+    drain_rx();
+    EXPECT_TRUE(LH_Prey_GetActiveSustainedMask() != 0u, "LeechLightning sustained bit armed");
+    LH_Prey_ResetState();
+    n = recv_packets(pkts, 8);
+    EXPECT_TRUE(n == 1 && pkts[0].payload_type == LH_PAYLOAD_CONTROL &&
+                pkts[0].payload.control.control_op == LH_CONTROL_STOP_BY_HASH &&
+                pkts[0].payload.control.data.stop.effect_hash == lh_fnv1a_hash("LeechLightning"),
+                "LH_Prey_ResetState emits StopByHash for active LeechLightning");
+    EXPECT_TRUE(LH_Prey_GetActiveSustainedMask() == 0u, "active sustained mask cleared after ResetState");
+
+    LH_Prey_SetTestNowMs(0ULL);
     g_tests_passed++;
 }
 
@@ -621,6 +800,7 @@ int main() {
     test_prey_arsenal_and_leech_modes();
     test_prey_mechanics_frame_and_vitals();
     test_all_lh_test_commands();
+    test_wave6_anti_tetanus_c2_pickups_and_stabilised_actions();
 
     LH_Prey_Shutdown();
     if (g_rx_fd >= 0) close(g_rx_fd);
