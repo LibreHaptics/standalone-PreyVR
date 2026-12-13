@@ -39,8 +39,8 @@ android {
 
     defaultConfig {
         applicationId "com.lvonasek.preyvr"
-        versionCode 125
-        versionName "1.2.4.1"
+        versionCode 126
+        versionName "1.2.4.2"
         minSdk 26
         targetSdk 26
 

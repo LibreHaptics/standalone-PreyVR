@@ -2,7 +2,7 @@
   "schemaVersion": 3,
   "id": "standalone-PreyVR",
   "name": "PreyVR (Prey 2006 VR)",
-  "version": "1.2.4.1",
+  "version": "1.2.4.2",
   "author": "LibreHaptics / Team Beef",
   "description": "Prey (2006) VR with full-body haptics. Feel directional damage even during wall-walks and gravity flips, full weapon recoil including all Leech Gun modes, Spirit Walk, portals, shuttle combat, and low-health heartbeat.",
   "protocols": ["LH Native"],
@@ -25,7 +25,7 @@
         "steps": [
           {
             "kind": "apk",
-            "fileName": "PreyVR-1.2.4.1-arm64.apk",
+            "fileName": "PreyVR-1.2.4.2-arm64.apk",
             "assetPattern": "PreyVR-*-arm64.apk",
             "downloadUrl": "",
             "sha256": "",
