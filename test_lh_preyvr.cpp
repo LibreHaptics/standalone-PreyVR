@@ -708,7 +708,7 @@ static void test_wave6_anti_tetanus_c2_pickups_and_stabilised_actions() {
     n = recv_packets(pkts, 8);
     EXPECT_TRUE(n == 3 && (pkts[2].flags & LH_FLAG_PREFER_EMS), "t=10300: EMS resumes after >= 285 ms");
 
-    /* Idle timeout >= 170 ms emits StopByHash via ProcessFrameState */
+    /* Idle timeout >= 90 ms emits StopByHash via ProcessFrameState */
     const float g_floor[3] = { 0.0f, 0.0f, -1.0f };
     LH_Prey_ProcessFrameState(10350ULL, true, false, false, 100, 100, 100, false, false, false, false, g_floor, false, false, false, false);
     drain_rx();

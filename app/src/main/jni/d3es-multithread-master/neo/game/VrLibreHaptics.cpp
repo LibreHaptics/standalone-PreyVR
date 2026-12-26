@@ -40,6 +40,7 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <time.h>
+#include <mutex>
 
 #if defined(__ANDROID__) && !defined(LH_STANDALONE_TEST)
 #include <android/log.h>
@@ -217,6 +218,8 @@ enum {
 };
 
 static const uint64_t LH_PREY_EMS_PULSE_MIN_INTERVAL_MS = 285ULL;
+
+static std::recursive_mutex g_lh_mutex;
 
 static LH_Prey_State g_lh = {
     false, false,
@@ -1117,7 +1120,7 @@ extern "C" bool LH_Prey_ProcessWeaponFire(
             break;
 
         case LH_PREY_WEAP_LEECH_LIGHTNING: {
-            if (!lh_rate_allow(&g_lh.last_leech_beam_ms, now, 70ULL)) {
+            if (!lh_rate_allow(&g_lh.last_leech_beam_ms, now, 45ULL)) {
                 return false;
             }
             if ((g_lh.active_sustained_mask & LH_PREY_SUST_LEECH_SUNBEAM) != 0u) {
@@ -1151,7 +1154,7 @@ extern "C" bool LH_Prey_ProcessWeaponFire(
         }
 
         case LH_PREY_WEAP_LEECH_SUNBEAM: {
-            if (!lh_rate_allow(&g_lh.last_leech_beam_ms, now, 80ULL)) {
+            if (!lh_rate_allow(&g_lh.last_leech_beam_ms, now, 45ULL)) {
                 return false;
             }
             if ((g_lh.active_sustained_mask & LH_PREY_SUST_LEECH_LIGHTNING) != 0u) {
@@ -1846,7 +1849,7 @@ extern "C" void LH_Prey_ProcessFrameState(
             uint32_t bit = (1u << i);
             if ((g_lh.active_sustained_mask & bit) != 0u &&
                 now_ms >= g_lh.sustained_last_tick_ms[i] &&
-                (now_ms - g_lh.sustained_last_tick_ms[i]) >= 170ULL) {
+                (now_ms - g_lh.sustained_last_tick_ms[i]) >= 90ULL) {
                 stale_mask |= bit;
             }
         }
@@ -2319,6 +2322,7 @@ static LH_Prey_WeaponId lh_classify_weapon(hhWeapon *weapon, hhWeaponFireControl
 }
 
 void LH_Prey_OnFrame(hhPlayer *player) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     lh_sync_cvars();
 
@@ -2364,6 +2368,7 @@ void LH_Prey_OnPlayerDamage(
     int damageAmount,
     bool isHeadshotLocation
 ) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     if (damageAmount <= 0) return;
 
@@ -2426,6 +2431,7 @@ void LH_Prey_OnSpiritDamage(
     const idDict *damageDict,
     int spiritDamage
 ) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     if (spiritDamage <= 0) return;
     LH_Prey_OnPlayerDamage(player, inflictor, attacker, dir, damageDefName, damageDict, spiritDamage, false);
@@ -2440,6 +2446,7 @@ void LH_Prey_OnSpiritProxyDamage(
     const char *damageDefName,
     float damageScale
 ) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
 
     int dmg = 20;
@@ -2492,48 +2499,57 @@ void LH_Prey_OnSpiritProxyDamage(
 }
 
 void LH_Prey_OnPlayerDeath(hhPlayer *player, bool enteringDeathwalk) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     (void)enteringDeathwalk;
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     LH_Prey_ProcessPlayerDeath();
 }
 
 void LH_Prey_OnSpiritWalkEnter(hhPlayer *player) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     LH_Prey_ProcessSpiritWalkEnter();
 }
 
 void LH_Prey_OnSpiritWalkExit(hhPlayer *player) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     LH_Prey_ProcessSpiritWalkExit();
 }
 
 void LH_Prey_OnDeathwalkEnter(hhPlayer *player) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     LH_Prey_ProcessDeathwalkEnter();
 }
 
 void LH_Prey_OnDeathwalkWraithHit(hhPlayer *player, int amount) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     LH_Prey_ProcessDeathwalkWraithHit(amount);
 }
 
 void LH_Prey_OnDeathwalkRevive(hhPlayer *player) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     LH_Prey_ProcessDeathwalkRevive();
 }
 
 void LH_Prey_OnPortalTraverse(hhPlayer *player) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     LH_Prey_ProcessPortalTraverse(lh_portal_fx.GetBool());
 }
 
 void LH_Prey_OnVehiclePortalTraverse(hhVehicle *vehicle) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !vehicle) return;
     if (!lh_is_local_player(vehicle->GetPilot())) return;
     LH_Prey_ProcessPortalTraverse(lh_portal_fx.GetBool());
 }
 
 void LH_Prey_OnGravitySwitch(idEntity *activator, const idVec3 &newGravity) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_gravity_fx.GetBool()) return;
     idPlayer *local = gameLocal.GetLocalPlayer();
     if (!local) return;
@@ -2553,6 +2569,7 @@ void LH_Prey_OnGravitySwitch(idEntity *activator, const idVec3 &newGravity) {
 }
 
 void LH_Prey_OnWeaponFire(hhWeapon *weapon, hhWeaponFireController *controller, bool isAltFire) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !weapon) return;
     hhPlayer *owner = weapon->GetOwner();
     if (!lh_is_local_player(owner)) return;
@@ -2569,39 +2586,46 @@ void LH_Prey_OnWeaponFire(hhWeapon *weapon, hhWeaponFireController *controller, 
 }
 
 void LH_Prey_OnWrenchHit(hhPlayer *owner, bool hitFlesh) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(owner)) return;
     LH_Prey_ProcessWrenchHit(lh_is_left_handed(), hitFlesh);
 }
 
 void LH_Prey_OnCrawlerPrime(hhWeapon *weapon) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !weapon) return;
     if (!lh_is_local_player(weapon->GetOwner())) return;
     LH_Prey_ProcessWeaponAction(LH_PREY_WACT_CRAWLER_PRIME, lh_is_left_handed(), lh_is_stabilised());
 }
 
 void LH_Prey_OnLeechDrain(hhPlayer *owner, float progressNorm) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(owner)) return;
     LH_Prey_ProcessLeechDrain(lh_is_left_handed(), progressNorm);
 }
 
 void LH_Prey_OnSpiritBowDraw(hhWeapon *weapon, float drawNorm) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !weapon) return;
     if (!lh_is_local_player(weapon->GetOwner())) return;
     LH_Prey_ProcessSpiritBowDraw(lh_is_left_handed(), drawNorm);
 }
 
 void LH_Prey_OnWeaponReload(hhWeapon *weapon) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !weapon) return;
     if (!lh_is_local_player(weapon->GetOwner())) return;
     LH_Prey_ProcessWeaponAction(LH_PREY_WACT_RELOAD, lh_is_left_handed(), lh_is_stabilised());
 }
 
 void LH_Prey_OnWeaponSwitch(hhPlayer *player) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     LH_Prey_ProcessWeaponAction(LH_PREY_WACT_SWITCH, lh_is_left_handed(), lh_is_stabilised());
 }
 
 void LH_Prey_OnLighterToggle(hhPlayer *player, bool opened) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     LH_Prey_ProcessWeaponAction(
         opened ? LH_PREY_WACT_LIGHTER_OPEN : LH_PREY_WACT_LIGHTER_CLOSE,
@@ -2611,6 +2635,7 @@ void LH_Prey_OnLighterToggle(hhPlayer *player, bool opened) {
 }
 
 void LH_Prey_OnVehicleFire(hhVehicle *vehicle, bool isDockedGun) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !vehicle) return;
     if (!lh_is_local_player(vehicle->GetPilot())) return;
     if (isDockedGun) {
@@ -2621,6 +2646,7 @@ void LH_Prey_OnVehicleFire(hhVehicle *vehicle, bool isDockedGun) {
 }
 
 void LH_Prey_OnShuttleTractor(hhVehicle *vehicle) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !vehicle) return;
     if (!lh_is_local_player(vehicle->GetPilot())) return;
     LH_Prey_ProcessShuttleTractor(0.65f);
@@ -2633,6 +2659,7 @@ void LH_Prey_OnShuttleImpact(
     const idVec3 &impactDir,
     bool hasPos
 ) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !vehicle) return;
     idActor *pilot = vehicle->GetPilot();
     if (!lh_is_local_player(pilot)) return;
@@ -2657,6 +2684,7 @@ void LH_Prey_OnRadiusExplosion(
     float dmgPower,
     bool localPlayerWasDamaged
 ) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || localPlayerWasDamaged) return;
     idPlayer *local = gameLocal.GetLocalPlayer();
     if (!local || local->health <= 0) return;
@@ -2669,16 +2697,19 @@ void LH_Prey_OnRadiusExplosion(
 }
 
 void LH_Prey_OnScreenShake(idPlayer *player, float shakeVolume, float durationMs) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     LH_Prey_ProcessScreenShake(shakeVolume, durationMs);
 }
 
 void LH_Prey_OnJumpPad(hhPlayer *player) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     LH_Prey_ProcessJumpPad();
 }
 
 void LH_Prey_OnForcefieldBump(idEntity *hitEntity, const idVec3 &fieldOrigin) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !hitEntity) return;
     idPlayer *local = gameLocal.GetLocalPlayer();
     if (!local) return;
@@ -2697,28 +2728,33 @@ void LH_Prey_OnForcefieldBump(idEntity *hitEntity, const idVec3 &fieldOrigin) {
 }
 
 void LH_Prey_OnPlayerCrashLand(hhPlayer *player, float delta, bool dealtDamage) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     if (dealtDamage) return; /* Fall damage path already emits DamageFall. */
     LH_Prey_ProcessLanding(delta);
 }
 
 void LH_Prey_OnPlayerFootstep(hhPlayer *player, float horizSpeed) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     float norm = lh_clampf(horizSpeed / 260.0f, 0.0f, 1.0f);
     LH_Prey_ProcessFootstep(lh_footsteps.GetBool(), norm);
 }
 
 void LH_Prey_OnHealthSpore(hhPlayer *player, int amount) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     LH_Prey_ProcessHealSource(LH_PREY_HEAL_SPORE, amount);
 }
 
 void LH_Prey_OnHealthBasin(hhPlayer *player, int amount) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     LH_Prey_ProcessHealSource(LH_PREY_HEAL_BASIN, amount);
 }
 
 void LH_Prey_OnPlayerPickup(hhPlayer *player, LH_Prey_PickupKind kind, int amount) {
+    std::lock_guard<std::recursive_mutex> lh_lock(g_lh_mutex);
     if (!g_lh.initialized || !lh_is_local_player(player)) return;
     LH_Prey_ProcessPickup(kind, amount, lh_is_left_handed());
 }

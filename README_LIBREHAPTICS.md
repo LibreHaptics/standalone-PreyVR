@@ -92,3 +92,9 @@ Release signing:
 Output APK:
 - `PreyVR-1.2.4.1-arm64.apk` (staged at repo root for Release builds, gitignored)
 - `app/build/outputs/apk/release/app-release.apk`
+
+---
+
+## Disclaimer
+
+This is an unofficial community integration and is not affiliated with, endorsed by, or sponsored by Human Head Studios, 2K Games, Bethesda Softworks, or ZeniMax Media. All trademarks belong to their respective owners.

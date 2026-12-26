@@ -16,11 +16,13 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
-    uses: LibreHaptics/.github/.github/workflows/reusable-android-mod-release.yml@main
+    permissions:
+      contents: write
+    uses: LibreHaptics/.github/.github/workflows/reusable-android-mod-release.yml@3136f09fe76f9271ba771c1548a2633c2b737b01 # main
     with:
       build_script: "./build_preyvr_lh.sh"
       apk_glob: "PreyVR-*-arm64.apk"
